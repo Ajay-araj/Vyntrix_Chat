@@ -1,0 +1,695 @@
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { AnimatePresence, motion } from 'framer-motion'
+import {
+  ArrowDown,
+  Check,
+  ClipboardList,
+  Eraser,
+  Globe2,
+  MessageSquarePlus,
+  Mic,
+  Paperclip,
+  Play,
+  RotateCcw,
+  Send,
+  Square,
+  Trash2,
+  Volume2,
+} from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { chatApi } from '../../api/chat.api'
+import type { ChatMessage, ChatStructuredBlock, ChatThread } from '../../api/chat.api'
+import { ApiError } from '../../api/client'
+import type { Account } from '../../api/client'
+import type { AiOrbState } from '../../components/three/AiOrbCanvas'
+import { AiOrbFallback } from '../../components/three/WebGLFallback'
+import { ProductCard } from '../../components/domain/ProductCard'
+import { ShopCard } from '../../components/domain/ShopCard'
+import { Badge, StatusPill } from '../../components/ui/Badge'
+import { Button } from '../../components/ui/Button'
+import { Select, Textarea } from '../../components/ui/Input'
+import { ErrorNotice, LoadingState } from '../../components/ui/States'
+import { useMediaRecorder } from '../../hooks/useMediaRecorder'
+import { useToast } from '../../hooks/useToast'
+import { formatDateTime, formatDuration, formatPrice } from '../../lib/format'
+
+const AiOrbCanvas = lazy(() => import('../../components/three/AiOrbCanvas'))
+
+const LANGUAGES = [
+  { code: 'en', label: 'English' },
+  { code: 'kn', label: 'Kannada (ಕನ್ನಡ)' },
+  { code: 'hi', label: 'Hindi (हिन्दी)' },
+  { code: 'ta', label: 'Tamil' },
+  { code: 'te', label: 'Telugu' },
+  { code: 'mr', label: 'Marathi' },
+]
+
+export function AiChatPage({ account }: { account: Account }) {
+  const queryClient = useQueryClient()
+  const { push } = useToast()
+  const recorder = useMediaRecorder()
+
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
+  const [localMessages, setLocalMessages] = useState<ChatMessage[]>([])
+  const [inputText, setInputText] = useState('')
+  const [language, setLanguage] = useState('en')
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState<unknown>()
+  const [failedMessage, setFailedMessage] = useState<string | null>(null)
+
+  // Sarvam Voice Transcript Verification State
+  const [transcribing, setTranscribing] = useState(false)
+  const [voiceError, setVoiceError] = useState<unknown>()
+  const [pendingTranscript, setPendingTranscript] = useState<string | null>(null)
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null)
+
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [showScrollBottom, setShowScrollBottom] = useState(false)
+
+  const threadsQuery = useQuery({
+    queryKey: ['chat-threads'],
+    queryFn: ({ signal }) => chatApi.listThreads(signal),
+    retry: false,
+  })
+
+  const activeThreadQuery = useQuery({
+    queryKey: ['chat-thread', activeThreadId],
+    queryFn: ({ signal }) => chatApi.getThread(activeThreadId!, signal),
+    enabled: Boolean(activeThreadId),
+    retry: false,
+  })
+
+  const chatBackendUnavailable =
+    threadsQuery.error instanceof ApiError && threadsQuery.error.code === 'endpoint_not_available'
+
+  const displayedMessages: ChatMessage[] = activeThreadId
+    ? activeThreadQuery.data?.messages ?? localMessages
+    : localMessages
+
+  const orbState: AiOrbState =
+    sendError || voiceError || recorder.errorMessage
+      ? 'error'
+      : recorder.recording || sending || transcribing
+        ? 'processing'
+        : speakingMessageId
+          ? 'responding'
+          : 'idle'
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }, [displayedMessages.length, sending])
+
+  function handleScroll() {
+    const el = scrollRef.current
+    if (!el) return
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    setShowScrollBottom(distance > 160)
+  }
+
+  async function startNewThread() {
+    setActiveThreadId(null)
+    setLocalMessages([])
+    setSendError(undefined)
+    setFailedMessage(null)
+    setPendingTranscript(null)
+  }
+
+  async function deleteThread(threadId: string) {
+    try {
+      await chatApi.deleteThread(threadId)
+      if (activeThreadId === threadId) await startNewThread()
+      await queryClient.invalidateQueries({ queryKey: ['chat-threads'] })
+      push({ variant: 'info', title: 'Conversation deleted' })
+    } catch (err) {
+      setSendError(err)
+    }
+  }
+
+  async function submitMessage(text: string) {
+    const trimmed = text.trim()
+    if (!trimmed || sending) return
+
+    setSending(true)
+    setSendError(undefined)
+    setFailedMessage(null)
+
+    const optimisticUser: ChatMessage = {
+      id: `pending-${Date.now()}`,
+      role: 'user',
+      content: trimmed,
+      created_at: new Date().toISOString(),
+      language,
+    }
+    setLocalMessages((prev) => [...prev, optimisticUser])
+    setInputText('')
+
+    try {
+      const response = await chatApi.sendMessage({
+        thread_id: activeThreadId,
+        message: trimmed,
+        language,
+      })
+      setActiveThreadId(response.thread_id)
+      setLocalMessages((prev) => [
+        ...prev.filter((m) => m.id !== optimisticUser.id),
+        response.message,
+        response.assistant_message,
+      ])
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['chat-threads'] }),
+        queryClient.invalidateQueries({ queryKey: ['chat-thread', response.thread_id] }),
+      ])
+    } catch (err) {
+      setLocalMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id))
+      setFailedMessage(trimmed)
+      setSendError(err)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  function handleFormSubmit(e: FormEvent) {
+    e.preventDefault()
+    void submitMessage(inputText)
+  }
+
+  async function handleStopAndTranscribe() {
+    recorder.stop()
+  }
+
+  useEffect(() => {
+    if (!recorder.audioBlob || recorder.recording) return
+    let cancelled = false
+
+    async function transcribe() {
+      setTranscribing(true)
+      setVoiceError(undefined)
+      try {
+        const res = await chatApi.transcribeVoice(recorder.audioBlob!, language)
+        if (!cancelled) {
+          setPendingTranscript(res.transcript)
+        }
+      } catch (err) {
+        if (!cancelled) setVoiceError(err)
+      } finally {
+        if (!cancelled) setTranscribing(false)
+      }
+    }
+
+    void transcribe()
+    return () => {
+      cancelled = true
+    }
+  }, [recorder.audioBlob, recorder.recording, language])
+
+  async function playAssistantTts(msg: ChatMessage) {
+    setSpeakingMessageId(msg.id)
+    try {
+      const url = msg.audio_url ?? (await chatApi.synthesizeVoice(msg.content, msg.language ?? language)).audio_url
+      const audio = new Audio(url)
+      audio.onended = () => setSpeakingMessageId(null)
+      audio.onerror = () => setSpeakingMessageId(null)
+      await audio.play()
+    } catch (err) {
+      setSpeakingMessageId(null)
+      setVoiceError(err)
+    }
+  }
+
+  return (
+    <div className="grid h-[calc(100vh-8.5rem)] min-h-[580px] gap-4 lg:grid-cols-12">
+      {/* Left Conversation History Sidebar */}
+      <aside className="surface-card flex flex-col overflow-hidden rounded-2xl lg:col-span-3">
+        <div className="flex items-center justify-between border-b border-[#202020] p-4">
+          <h2 className="font-display text-sm font-semibold text-[#F2F2ED]">Conversations</h2>
+          <Button variant="primary" size="sm" icon={<MessageSquarePlus className="h-3.5 w-3.5" />} onClick={() => void startNewThread()}>
+            New
+          </Button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-2.5">
+          {threadsQuery.isLoading && <LoadingState text="Loading history…" />}
+          {chatBackendUnavailable && (
+            <div className="rounded-xl border border-[#202020] bg-[#000000] p-3 text-xs leading-relaxed text-[#898989]">
+              Chat thread persistence (<code className="text-[#F2F2ED]">/api/v1/chat/threads</code>) is awaiting backend activation.
+            </div>
+          )}
+          {threadsQuery.data && threadsQuery.data.length === 0 && (
+            <p className="px-2 py-6 text-center text-xs text-[#898989]">No conversations yet.</p>
+          )}
+          <ul className="space-y-1">
+            {threadsQuery.data?.map((thread: ChatThread) => (
+              <li key={thread.id} className="group flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveThreadId(thread.id)}
+                  className={`flex-1 truncate rounded-xl px-3 py-2.5 text-left text-xs transition-colors ${activeThreadId === thread.id
+                    ? 'bg-[#202020] text-[#F2F2ED] ring-1 ring-[#202020]'
+                    : 'text-[#898989] hover:bg-[#111111] hover:text-[#F2F2ED]'
+                    }`}
+                >
+                  <span className="block truncate font-medium">{thread.title || 'Untitled conversation'}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Delete conversation"
+                  onClick={() => void deleteThread(thread.id)}
+                  className="rounded-lg p-1.5 text-[#898989] opacity-0 transition-opacity hover:bg-[#202020] hover:text-[#F2F2ED] group-hover:opacity-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </aside>
+
+      {/* Main AI Chat Workspace */}
+      <section className="surface-card relative flex flex-col overflow-hidden rounded-2xl lg:col-span-9">
+        {/* Header with Matte Monochrome 3D AI Sphere */}
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#202020] bg-[#000000] px-5 py-4">
+          <div className="flex items-center gap-4">
+            <div className="relative flex items-center justify-center rounded-2xl border border-[#202020] bg-[#050505] p-1.5">
+              <Suspense fallback={<AiOrbFallback size={84} active={orbState !== 'idle'} />}>
+                <AiOrbCanvas size={84} state={orbState} />
+              </Suspense>
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="font-display text-lg font-semibold text-[#F2F2ED]">
+                  Vyntrix <span className="font-serif-italic text-xl font-normal">Intelligence</span>
+                </h1>
+                <Badge tone={orbState === 'error' ? 'bad' : orbState === 'idle' ? 'neutral' : 'accent'}>
+                  {orbState === 'processing'
+                    ? 'Processing'
+                    : orbState === 'responding'
+                      ? 'Responding'
+                      : orbState === 'error'
+                        ? 'Attention'
+                        : 'Ready'}
+                </Badge>
+                <Badge tone="neutral">{account.role}</Badge>
+              </div>
+              <p className="mt-1 text-xs text-[#898989]">
+                {orbState === 'error'
+                  ? 'Attention required — review the error details below'
+                  : recorder.recording
+                    ? `Listening (${formatDuration(recorder.durationSeconds)})…`
+                    : transcribing
+                      ? 'Transcribing voice via backend Sarvam pipeline…'
+                      : sending
+                        ? 'Processing request against live backend tools…'
+                        : orbState === 'responding'
+                          ? 'Playing synthesized assistant response…'
+                          : 'Ask for stock, quotes, shop matches, or submit voice enquiries'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Eraser className="h-3.5 w-3.5" />}
+              onClick={() => void startNewThread()}
+              disabled={!displayedMessages.length}
+            >
+              Clear chat
+            </Button>
+          </div>
+        </header>
+
+        {/* Scrollable Message Stream */}
+        <div ref={scrollRef} onScroll={handleScroll} className="relative flex-1 space-y-5 overflow-y-auto p-5">
+          {displayedMessages.length === 0 && !sending && (
+            <div className="mx-auto flex max-w-xl flex-col items-center justify-center py-8 text-center">
+              <div className="rounded-full border border-[#202020] bg-[#050505] p-3">
+                <Suspense fallback={<AiOrbFallback size={128} />}>
+                  <AiOrbCanvas size={128} state={orbState} />
+                </Suspense>
+              </div>
+              <h2 className="mt-5 font-display text-2xl font-semibold text-[#F2F2ED]">
+                How can Vyntrix <span className="font-serif-italic text-3xl font-normal">assist</span> today?
+              </h2>
+              <p className="mt-2 text-xs leading-relaxed text-[#898989]">
+                All product availability, shop matches, and quotation numbers come directly from verified backend APIs.
+                Use text or tap the microphone for Kannada, Hindi, or English voice enquiries.
+              </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                {[
+                  'I need 20 bags of cement and 10 PVC pipes',
+                  'Which items are currently low on stock?',
+                  'Show pending quotations awaiting approval',
+                ].map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => setInputText(prompt)}
+                    className="rounded-xl border border-[#202020] bg-[#000000] px-3 py-2 text-xs text-[#F2F2ED] transition-colors hover:border-[#898989] hover:bg-[#202020]"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <AnimatePresence initial={false}>
+            {displayedMessages.map((msg) => {
+              const isUser = msg.role === 'user'
+              return (
+                <motion.div
+                  key={msg.id}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.22 }}
+                  className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
+                >
+                  {!isUser && <AiOrbFallback size={32} active={false} />}
+                  <div className="max-w-[85%] space-y-3 sm:max-w-[74%]">
+                    <div
+                      className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${isUser
+                        ? 'border border-[#F2F2ED]/20 bg-[#202020] text-[#F2F2ED]'
+                        : 'border border-[#202020] bg-[#000000] text-[#F2F2ED]'
+                        }`}
+                    >
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                      <div className="mt-2 flex items-center justify-between gap-3 text-[11px] text-[#898989]">
+                        <span>{formatDateTime(msg.created_at)}</span>
+                        {!isUser && (
+                          <button
+                            type="button"
+                            onClick={() => void playAssistantTts(msg)}
+                            className="inline-flex items-center gap-1 text-[#F2F2ED] hover:underline"
+                          >
+                            <Volume2 className="h-3.5 w-3.5" />
+                            {speakingMessageId === msg.id ? 'Playing…' : 'Listen'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {msg.structured && msg.structured.length > 0 && (
+                      <div className="space-y-3">
+                        {msg.structured.map((block, idx) => (
+                          <StructuredBlockRenderer key={idx} block={block} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </motion.div>
+              )
+            })}
+          </AnimatePresence>
+
+          {sending && (
+            <div className="flex items-center gap-3 text-xs text-[#898989]">
+              <AiOrbFallback size={32} active />
+              <div className="rounded-2xl border border-[#202020] bg-[#000000] px-4 py-3">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#F2F2ED]" />
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#F2F2ED] [animation-delay:120ms]" />
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#F2F2ED] [animation-delay:240ms]" />
+                  <span className="ml-2">Waiting for backend response…</span>
+                </span>
+              </div>
+            </div>
+          )}
+
+          {showScrollBottom && (
+            <button
+              type="button"
+              onClick={() => scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })}
+              aria-label="Scroll to latest message"
+              className="sticky bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-[#202020] bg-[#111111] p-2 text-[#F2F2ED] shadow-lg hover:border-[#898989]"
+            >
+              <ArrowDown className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Error & Retry Banners */}
+        {Boolean(sendError || voiceError || recorder.errorMessage) && (
+          <div className="space-y-2 border-t border-[#202020] bg-[#000000] px-5 py-3">
+            {recorder.errorMessage && <ErrorNotice error={recorder.errorMessage} />}
+            {Boolean(voiceError) && <ErrorNotice error={voiceError} />}
+            {Boolean(sendError) && (
+              <ErrorNotice
+                error={sendError}
+                retry={failedMessage ? () => void submitMessage(failedMessage) : undefined}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Sarvam Voice Transcript Verification Bar */}
+        {(recorder.audioUrl || pendingTranscript !== null || transcribing) && (
+          <div className="border-t border-[#202020] bg-[#111111] px-5 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#F2F2ED]">
+                <Mic className="h-4 w-4" />
+                <span>{transcribing ? 'Transcribing audio…' : 'Review & edit voice transcript'}</span>
+              </div>
+              {recorder.audioUrl && (
+                <audio controls src={recorder.audioUrl} className="h-8 max-w-[240px]">
+                  Audio preview
+                </audio>
+              )}
+            </div>
+
+            {pendingTranscript !== null && (
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <Textarea
+                  value={pendingTranscript}
+                  onChange={(e) => setPendingTranscript(e.target.value)}
+                  rows={2}
+                  className="min-h-[60px] flex-1"
+                  aria-label="Edit transcribed voice text"
+                />
+                <div className="flex shrink-0 flex-row gap-2 sm:flex-col">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<Check className="h-3.5 w-3.5" />}
+                    onClick={() => {
+                      const text = pendingTranscript
+                      setPendingTranscript(null)
+                      recorder.reset()
+                      void submitMessage(text)
+                    }}
+                  >
+                    Confirm & send
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={<RotateCcw className="h-3.5 w-3.5" />}
+                    onClick={() => {
+                      setPendingTranscript(null)
+                      recorder.reset()
+                    }}
+                  >
+                    Discard
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Input Composer */}
+        <form onSubmit={handleFormSubmit} className="border-t border-[#202020] bg-[#000000] p-4">
+          <div className="rounded-2xl border border-[#202020] bg-[#111111] p-3 transition-colors focus-within:border-[#898989]">
+            <Textarea
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  void submitMessage(inputText)
+                }
+              }}
+              placeholder="Ask VYNTRIX AI or describe a customer enquiry…"
+              className="min-h-[52px] border-0 bg-transparent p-0 focus:ring-0"
+            />
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#202020] pt-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#202020] bg-[#000000] px-2.5 py-1">
+                  <Globe2 className="h-3.5 w-3.5 text-[#F2F2ED]" />
+                  <Select
+                    aria-label="Select voice and chat language"
+                    value={language}
+                    onChange={(e) => setLanguage(e.target.value)}
+                    className="border-0 bg-transparent p-0 text-xs focus:ring-0"
+                  >
+                    {LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.code} className="bg-[#000000]">
+                        {lang.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <button
+                  type="button"
+                  disabled
+                  title="File attachments activate when backend attachment endpoints are enabled"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#202020] px-2.5 py-1.5 text-xs text-[#898989] opacity-60"
+                >
+                  <Paperclip className="h-3.5 w-3.5" />
+                  Attach
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {recorder.recording ? (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    icon={<Square className="h-3.5 w-3.5 fill-current" />}
+                    onClick={() => void handleStopAndTranscribe()}
+                  >
+                    Stop ({formatDuration(recorder.durationSeconds)})
+                  </Button>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={<Mic className="h-4 w-4 text-[#F2F2ED]" />}
+                    onClick={() => {
+                      setVoiceError(undefined)
+                      void recorder.start()
+                    }}
+                    disabled={transcribing || sending}
+                  >
+                    Voice
+                  </Button>
+                )}
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  loading={sending}
+                  disabled={!inputText.trim() || recorder.recording}
+                  icon={<Send className="h-3.5 w-3.5" />}
+                >
+                  Send
+                </Button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </section>
+    </div>
+  )
+}
+
+function StructuredBlockRenderer({ block }: { block: ChatStructuredBlock }) {
+  switch (block.type) {
+    case 'products':
+      return (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {block.items.map((p) => (
+            <ProductCard key={p.id} product={p} to={`/catalogue/${p.id}`} />
+          ))}
+        </div>
+      )
+    case 'shops':
+      return (
+        <div className="grid gap-3 md:grid-cols-2">
+          {block.shops.map((shop) => (
+            <ShopCard key={shop.business_id} shop={shop} />
+          ))}
+        </div>
+      )
+    case 'inventory':
+      return (
+        <div className="rounded-2xl border border-[#202020] bg-[#000000] p-4">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-[#898989]">
+            {block.title ?? 'Inventory Status'}
+          </p>
+          <ul className="divide-y divide-[#202020] text-xs">
+            {block.items.map((item) => (
+              <li key={item.sku} className="flex items-center justify-between py-2">
+                <span className="font-medium text-[#F2F2ED]">
+                  {item.name} <span className="text-[#898989]">({item.sku})</span>
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono-num text-[#F2F2ED]">{item.available} avail</span>
+                  <StatusPill value={item.status} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )
+    case 'enquiry_summary':
+      return (
+        <div className="rounded-2xl border border-[#202020] bg-[#000000] p-4 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-[#F2F2ED]">Enquiry {block.enquiry.reference}</span>
+            <StatusPill value={block.enquiry.state} />
+          </div>
+          <p className="mt-1.5 text-[#898989]">{block.enquiry.message}</p>
+          <Link to={`/enquiries/${block.enquiry.id}`} className="mt-2 inline-block font-medium text-[#F2F2ED] hover:underline">
+            Open enquiry →
+          </Link>
+        </div>
+      )
+    case 'quotation_preview':
+      return (
+        <div className="rounded-2xl border border-[#202020] bg-[#111111] p-4 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[#F2F2ED]">
+              <ClipboardList className="h-4 w-4 text-[#F2F2ED]" />
+              {block.quotation.number}
+            </span>
+            <StatusPill value={block.quotation.status} />
+          </div>
+          <p className="font-mono-num mt-2 text-sm font-bold text-[#F2F2ED]">
+            {formatPrice(block.quotation.total, block.quotation.currency)}
+          </p>
+          <Link to={`/quotations/${block.quotation.id}`} className="mt-2 inline-block font-medium text-[#F2F2ED] hover:underline">
+            Review quotation →
+          </Link>
+        </div>
+      )
+    case 'workflow_status':
+      return (
+        <div className="flex items-center justify-between rounded-2xl border border-[#202020] bg-[#000000] p-3.5 text-xs">
+          <div>
+            <p className="font-semibold text-[#F2F2ED]">{block.title}</p>
+            {block.detail && <p className="mt-0.5 text-[#898989]">{block.detail}</p>}
+          </div>
+          <StatusPill value={block.status} />
+        </div>
+      )
+    case 'approval_request':
+      return (
+        <div className="rounded-2xl border border-[#898989]/60 bg-[#111111] p-4 text-xs">
+          <p className="font-semibold text-[#F2F2ED]">Approval Required · {block.quote_number}</p>
+          <p className="mt-1 text-[#898989]">{block.message}</p>
+          <Link to={`/quotations/${block.quotation_id}`} className="mt-2 inline-flex items-center gap-1 font-semibold text-[#F2F2ED] hover:underline">
+            <Play className="h-3 w-3" /> Review & approve
+          </Link>
+        </div>
+      )
+    case 'follow_up':
+      return (
+        <div className="flex items-center justify-between rounded-2xl border border-[#202020] bg-[#000000] p-3.5 text-xs">
+          <div>
+            <p className="font-semibold text-[#F2F2ED]">{block.title}</p>
+            <p className="text-[#898989]">
+              {block.customer_name} · Due {block.due_date}
+            </p>
+          </div>
+          <StatusPill value={block.status} />
+        </div>
+      )
+  }
+}

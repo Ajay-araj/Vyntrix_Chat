@@ -1,0 +1,12 @@
+{
+  "slug": "suvarna-hardware",
+  "name": "Suvarna Hardware & Electricals",
+  "location": "Shivamogga, Karnataka",
+  "owner": "Ananya Rao",
+  "max_discount_percent": "10",
+  "quote_validity_days": 7,
+  "follow_up_days": 2,
+  "currency": "INR",
+  "preferred_language": "English",
+  "fuzzy_threshold": "0.56"
+}

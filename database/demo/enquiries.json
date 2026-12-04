@@ -1,0 +1,52 @@
+[
+  {
+    "customer_name": "Kavya Rao",
+    "message": "I need 12 bags of cement and 8 PVC pipes 15mm.",
+    "scenario": "approved",
+    "revision_discount_percent": "2"
+  },
+  {
+    "customer_name": "Imran Shaikh",
+    "message": "10 kilo binding wire aur 5 switches chahiye.",
+    "scenario": "clarification"
+  },
+  {
+    "customer_name": "Nandini Hegde",
+    "message": "ನನಗೆ 10 cement bags ಬೇಕು.",
+    "scenario": "pending"
+  },
+  {
+    "customer_name": "Arjun Bhat",
+    "message": "Give me 10 pipes.",
+    "scenario": "clarification"
+  },
+  {
+    "customer_name": "Meera Iyer",
+    "message": "Please quote 15 wall fans.",
+    "scenario": "pending"
+  },
+  {
+    "customer_name": "Devika Patil",
+    "message": "मुझे 4 सीमेंट और 2 हथौड़ा चाहिए।",
+    "scenario": "approved"
+  },
+  {
+    "customer_name": "Rohan Kulkarni",
+    "message": "2 chalkline reels please.",
+    "scenario": "received"
+  },
+  {
+    "customer_name": "Asha Naik",
+    "message": "I need 4 brass padlocks.",
+    "scenario": "rejected"
+  },
+  {
+    "customer_name": "Sana Merchant",
+    "message": "Need 2 small glow lamps.",
+    "scenario": "learned",
+    "correction": {
+      "sku": "EL-LED9",
+      "quantity": 2
+    }
+  }
+]

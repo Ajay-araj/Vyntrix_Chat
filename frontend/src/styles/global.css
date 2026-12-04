@@ -1,0 +1,143 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--subtle-border);
+  }
+
+  html {
+    background-color: var(--jet-black);
+    color: var(--off-white);
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-width: 320px;
+    background-color: #000000;
+    color: var(--off-white);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.025em;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 1.5px solid var(--off-white);
+    outline-offset: 2px;
+  }
+}
+
+.font-serif-italic {
+  font-family: var(--font-serif-italic);
+  font-style: italic;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-distressed {
+  color: #F2F2ED;
+}
+
+/* Transparent pass-through so persistent 3D background remains visible across routes */
+.bg-obsidian-grid {
+  background-color: transparent;
+}
+
+.surface-card {
+  position: relative;
+  background-color: rgba(8, 8, 8, 0.86);
+  border: 1px solid #202020;
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-editorial);
+}
+
+.surface-elevated {
+  position: relative;
+  background-color: rgba(17, 17, 17, 0.92);
+  border: 1px solid rgba(242, 242, 237, 0.14);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-editorial);
+}
+
+.surface-glass {
+  background-color: rgba(17, 17, 17, 0.85);
+  border: 1px solid #202020;
+  backdrop-filter: blur(12px);
+}
+
+.accent-ring-focus:focus-within {
+  border-color: #F2F2ED;
+  box-shadow: 0 0 0 2px rgba(242, 242, 237, 0.14);
+}
+
+.skip-link {
+  position: fixed;
+  z-index: 70;
+  left: 14px;
+  top: 14px;
+  padding: 10px 16px;
+  border-radius: 9999px;
+  background: #F2F2ED;
+  color: #000000;
+  font-weight: 700;
+  transform: translateY(-200%);
+  transition: transform 0.2s ease;
+}
+
+.skip-link:focus {
+  transform: translateY(0);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #000000;
+}
+::-webkit-scrollbar-thumb {
+  background: #202020;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #898989;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
