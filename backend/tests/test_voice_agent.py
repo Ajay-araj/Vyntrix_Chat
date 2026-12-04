@@ -278,3 +278,66 @@ def test_voice_and_chat_endpoints_integration(client_db, monkeypatch):
     assert body['enquiry'] is not None
     assert body['quotation'] is not None
     assert body['audio_base64'] is not None
+
+
+def test_voice_stt_errors_and_chat_tts_graceful_degradation(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import dependencies
+    from app.main import app
+
+    monkeypatch.setenv('SARVAM_API_KEY', 'test-sarvam-key')
+    monkeypatch.setenv('VYNTRIX_AI_MODE', 'gemini')
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-gemini-key')
+
+    fake_db = SimpleNamespace(commit=lambda: None, flush=lambda: None)
+    fake_shop = SimpleNamespace(
+        business_id=1,
+        business=SimpleNamespace(name='Suvarna Hardware', currency='INR', business_type='Hardware', preferred_language='English'),
+        db=fake_db,
+        actor=SimpleNamespace(id=1, role='owner', name='Owner'),
+    )
+    app.dependency_overrides[dependencies.current_shop] = lambda: fake_shop
+
+    def failing_sarvam_and_ok_gemini(url, **kwargs):
+        if url.endswith('/speech-to-text'):
+            raise httpx.ReadTimeout('Simulated STT timeout')
+        if url.endswith('/text-to-speech'):
+            return httpx.Response(502, request=httpx.Request('POST', url), json={'error': 'bad gateway'})
+        if 'generativelanguage.googleapis.com' in url:
+            return httpx.Response(200, request=httpx.Request('POST', url), json={
+                'candidates': [{'content': {'parts': [{'text': 'Cement is INR 390.00 per bag.'}]}}],
+            })
+        raise AssertionError(f'Unexpected URL {url}')
+
+    monkeypatch.setattr(httpx, 'post', failing_sarvam_and_ok_gemini)
+
+    try:
+        with TestClient(app) as client:
+            empty_stt = client.post(
+                '/api/v1/voice/stt',
+                files={'file': ('empty.wav', b'', 'audio/wav')},
+                data={'language_code': 'en-IN'},
+            )
+            assert empty_stt.status_code == 422
+            assert empty_stt.json()['error']['code'] == 'empty_audio'
+
+            timeout_stt = client.post(
+                '/api/v1/voice/stt',
+                files={'file': ('clip.wav', b'bad-audio', 'audio/wav')},
+                data={'language_code': 'en-IN'},
+            )
+            assert timeout_stt.status_code == 503
+            assert timeout_stt.json()['error']['code'] == 'voice_unavailable'
+
+            chat = client.post('/api/v1/chat', json={
+                'message': 'Cement price?',
+                'preferred_language': 'en-IN',
+                'speak_response': True,
+            })
+            assert chat.status_code == 200
+            body = chat.json()
+            assert body['reply'] == 'Cement is INR 390.00 per bag.'
+            assert body['audio_base64'] is None
+            assert body['tts_error'] == 'Sarvam text-to-speech is temporarily unavailable.'
+    finally:
+        app.dependency_overrides.pop(dependencies.current_shop, None)

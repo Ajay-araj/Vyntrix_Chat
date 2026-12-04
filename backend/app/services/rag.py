@@ -18,6 +18,11 @@ MAX_DOC_BYTES = 10 * 1024 * 1024
 MAX_CHUNKS_PER_DOC = 250
 ALLOWED_EXTENSIONS = {'.pdf', '.txt', '.md', '.csv'}
 ALLOWED_CATEGORIES = {'policy', 'manual', 'catalogue_spec', 'faq', 'general'}
+_LEXICAL_STOPWORDS = frozenset({
+    'a', 'an', 'the', 'is', 'are', 'was', 'were', 'do', 'does', 'did', 'you', 'your', 'our', 'we', 'i',
+    'for', 'of', 'to', 'in', 'on', 'at', 'by', 'with', 'from', 'and', 'or', 'if', 'any', 'what', 'which',
+    'how', 'when', 'where', 'about', 'can',
+})
 
 
 def extract_document_text(raw_bytes: bytes, filename: str) -> str:
@@ -87,6 +92,18 @@ def _index_chunks(chunks: list[KnowledgeChunk]) -> tuple[str | None, str | None]
         chunk.embedding_model = model
         chunk.embedding = vector
     return model, None
+
+
+def has_active_documents(shop: Shop) -> bool:
+    doc_id = shop.db.scalar(
+        select(KnowledgeDocument.id)
+        .where(
+            KnowledgeDocument.business_id == shop.business_id,
+            KnowledgeDocument.active.is_(True),
+        )
+        .limit(1)
+    )
+    return doc_id is not None
 
 
 def list_documents(shop: Shop, *, category: str = '', limit: int = 100, offset: int = 0) -> tuple[list[KnowledgeDocument], int]:
@@ -238,12 +255,13 @@ def search_knowledge(
     query_vector: list[float] | None = None
     if model and any(chunk.embedding and chunk.embedding_model == model for chunk, _, _ in rows):
         try:
-            query_vector = embed(model, [cleaned])[0]
+            query_vector = embed(model, [cleaned], task_type='RETRIEVAL_QUERY')[0]
         except (httpx.HTTPError, KeyError, TypeError, ValueError):
             query_vector = None
 
     normalized_query = normalize(cleaned)
-    query_tokens = set(normalized_query.split())
+    raw_tokens = set(normalized_query.split())
+    query_tokens = (raw_tokens - _LEXICAL_STOPWORDS) or raw_tokens
 
     scored: list[dict] = []
     for chunk, title, doc_cat in rows:
@@ -252,6 +270,8 @@ def search_knowledge(
         if query_vector and chunk.embedding and chunk.embedding_model == model:
             sem = max(0.0, cosine(chunk.embedding, query_vector))
         if query_vector and sem > 0:
+            if lex == 0 and sem < 0.56:
+                continue
             score = round(0.72 * sem + 0.28 * lex, 4)
         else:
             score = round(lex, 4)

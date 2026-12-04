@@ -316,3 +316,118 @@ def test_staff_lifecycle_conversations_rag_and_pagination_integration(client_db)
         assert {'STAFF_CREATED', 'STAFF_DEACTIVATED', 'STAFF_UPDATED',
                 'KNOWLEDGE_DOCUMENT_UPLOADED', 'KNOWLEDGE_DOCUMENT_REINDEXED',
                 'KNOWLEDGE_DOCUMENT_DELETED'} <= actions
+
+
+def test_agent_stops_unnecessary_knowledge_retries_on_empty_kb(monkeypatch):
+    monkeypatch.setenv('VYNTRIX_AI_MODE', 'gemini')
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-gemini-key')
+    monkeypatch.setenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
+
+    fake_shop = SimpleNamespace(
+        business_id=1,
+        business=SimpleNamespace(name='Suvarna Hardware', currency='INR', business_type='Hardware', preferred_language='English'),
+        db=SimpleNamespace(scalar=lambda _stmt: None),
+        actor=SimpleNamespace(id=1, role='owner', name='Owner'),
+    )
+    rag_calls = {'count': 0}
+
+    def fake_search_knowledge(*_args, **_kwargs):
+        rag_calls['count'] += 1
+        return []
+
+    monkeypatch.setattr(agent, 'search_knowledge', fake_search_knowledge)
+    monkeypatch.setattr(
+        agent,
+        'match_catalogue',
+        lambda _shop, _q: (
+            [{'product_id': 1, 'name': 'OPC Cement', 'sku': 'CEM-OPC53', 'confidence': 0.99, 'method': 'exact', 'reason': 'Exact'}],
+            {'product_id': 1},
+            'Exact',
+        ),
+    )
+    monkeypatch.setattr(
+        agent,
+        'get_product',
+        lambda _shop, _pid: SimpleNamespace(
+            id=1, sku='CEM-OPC53', name='OPC Cement', category='Building Materials', unit='bag',
+            unit_price=390, tax_percent=28, on_hand=100, reserved=0, available=100, active=True,
+        ),
+    )
+
+    toolbox = agent.AgentToolbox(fake_shop)
+    first = toolbox.execute('search_knowledge', {'query': 'delivery policy'})
+    second = toolbox.execute('search_knowledge', {'query': 'shipping charges'})
+    catalogue = toolbox.execute('search_catalogue', {'query': 'cement'})
+
+    assert first['knowledge_base_empty'] is True and first['stop_retrying'] is True
+    assert second['knowledge_base_empty'] is True and second['stop_retrying'] is True
+    assert rag_calls['count'] == 0
+    assert len(catalogue['matches']) == 1 and catalogue['matches'][0]['sku'] == 'CEM-OPC53'
+
+
+def test_agent_retry_guard_blocks_duplicates_allows_meaningful_change_and_finalizes(monkeypatch):
+    monkeypatch.setenv('VYNTRIX_AI_MODE', 'gemini')
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-gemini-key')
+    monkeypatch.setenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
+
+    fake_shop = SimpleNamespace(
+        business_id=1,
+        business=SimpleNamespace(name='Suvarna Hardware', currency='INR', business_type='Hardware', preferred_language='English'),
+        db=SimpleNamespace(scalar=lambda _stmt: 1),
+        actor=SimpleNamespace(id=1, role='owner', name='Owner'),
+    )
+    queries_executed: list[tuple[str, str | None]] = []
+
+    def fake_search_knowledge(_shop, query, *, category=None, **_kw):
+        queries_executed.append((query, category))
+        if query == 'warranty coverage' and category is None:
+            return [{
+                'document_id': 2,
+                'title': 'Warranty Manual',
+                'category': 'manual',
+                'chunk_index': 0,
+                'score': 0.85,
+                'content': '5-year replacement warranty on CPVC pipes.',
+                'excerpt': '5-year replacement warranty on CPVC pipes.',
+            }]
+        return []
+
+    monkeypatch.setattr(agent, 'search_knowledge', fake_search_knowledge)
+    toolbox = agent.AgentToolbox(fake_shop)
+
+    r1 = toolbox.execute('search_knowledge', {'query': 'delivery policy', 'category': 'policy'})
+    assert r1['results'] == [] and r1['stop_retrying'] is False
+    # Subset / duplicate query with same category is blocked without querying RAG again.
+    r_dup = toolbox.execute('search_knowledge', {'query': 'delivery', 'category': 'policy'})
+    assert r_dup['duplicate_search'] is True and r_dup['stop_retrying'] is True
+    # Meaningful category/context change is still allowed.
+    r_broad = toolbox.execute('search_knowledge', {'query': 'delivery policy'})
+    assert r_broad['results'] == [] and r_broad['stop_retrying'] is True
+    # Meaningful new topic is still allowed once, and returns the matching document.
+    r_new_topic = toolbox.execute('search_knowledge', {'query': 'warranty coverage'})
+    assert len(r_new_topic['results']) == 1 and len(toolbox.citations) == 1
+    assert queries_executed == [
+        ('delivery policy', 'policy'),
+        ('delivery policy', None),
+        ('warranty coverage', None),
+    ]
+
+    # Verify finalize node stops infinite MAX_TOOL_TURNS loops cleanly.
+    call_count = {'n': 0}
+
+    def always_loop_until_none(url, *, headers, json, timeout):
+        call_count['n'] += 1
+        if json.get('toolConfig', {}).get('functionCallingConfig', {}).get('mode') == 'NONE':
+            return httpx.Response(200, request=httpx.Request('POST', url), json={
+                'candidates': [{'content': {'parts': [{'text': 'The uploaded documents do not cover export wire transfers.'}]}}],
+            })
+        return httpx.Response(200, request=httpx.Request('POST', url), json={
+            'candidates': [{'content': {'parts': [
+                {'functionCall': {'name': 'search_knowledge', 'args': {'query': f'wire export attempt {call_count["n"]}'}}}
+            ]}}],
+        })
+
+    monkeypatch.setattr(httpx, 'post', always_loop_until_none)
+    final_res = agent.run_agent_chat(fake_shop, message='Do you accept Euro wire transfers?', preferred_language='en-IN')
+    assert call_count['n'] == agent.MAX_TOOL_TURNS + 1
+    assert 'do not cover export wire transfers' in final_res['reply']

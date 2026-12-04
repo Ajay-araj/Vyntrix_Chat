@@ -1,4 +1,11 @@
 import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(_ROOT / '.env')
+load_dotenv(_ROOT / 'backend' / '.env')
 
 
 LOCAL_ENVIRONMENTS = {'demo', 'development', 'test'}
@@ -24,7 +31,7 @@ def gemini_api_key() -> str:
 
 
 def gemini_model() -> str:
-    return os.getenv('GEMINI_MODEL', 'gemini-2.5-flash').strip() or 'gemini-2.5-flash'
+    return os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite').strip() or 'gemini-3.5-flash-lite'
 
 
 def gemini_embed_model() -> str:

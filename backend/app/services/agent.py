@@ -12,14 +12,26 @@ from app.services.common import DomainError, Shop, get_product
 from app.services.customers import list_customers
 from app.services.enquiries import create_enquiry, get_enquiry, process_enquiry
 from app.services.inventory import list_products, product_categories
-from app.services.matching import extract_items
+from app.services.matching import extract_items, normalize
 from app.services.quotations import get_quote, make_quote
-from app.services.rag import search_knowledge
+from app.services.rag import has_active_documents, search_knowledge
 from app.services.retrieval import match_catalogue
 from app.services.sarvam import LANGUAGE_BY_CODE, normalize_bcp47
 
 
 MAX_TOOL_TURNS = 6
+MAX_UNHELPFUL_KNOWLEDGE_SEARCHES = 2
+_KNOWLEDGE_STOPWORDS = frozenset({
+    'a', 'an', 'the', 'is', 'are', 'was', 'were', 'do', 'does', 'did', 'you', 'your', 'our', 'we', 'i',
+    'for', 'of', 'to', 'in', 'on', 'at', 'by', 'with', 'from', 'and', 'or', 'if', 'any', 'what', 'which',
+    'how', 'when', 'where', 'about', 'please', 'tell', 'me', 'policy', 'policies', 'terms', 'rules',
+})
+
+
+def _knowledge_tokens(query: str) -> frozenset[str]:
+    tokens = frozenset(normalize(query).split())
+    meaningful = tokens - _KNOWLEDGE_STOPWORDS
+    return meaningful or tokens
 
 AGENT_TOOLS = [
     {
@@ -220,6 +232,9 @@ class AgentToolbox:
         self.latest_enquiry: dict | None = None
         self.latest_quotation: dict | None = None
         self.tool_calls: list[dict] = []
+        self._knowledge_base_empty: bool | None = None
+        self._knowledge_attempts: list[dict[str, Any]] = []
+        self._unhelpful_knowledge_calls = 0
 
     def _remember_product(self, snapshot: dict):
         pid = snapshot['product_id']
@@ -239,6 +254,110 @@ class AgentToolbox:
                 'score': hit['score'],
                 'excerpt': hit['excerpt'],
             })
+
+    def _knowledge_empty(self) -> bool:
+        if self._knowledge_base_empty is not None:
+            return self._knowledge_base_empty
+        if not hasattr(self.shop.db, 'scalar'):
+            self._knowledge_base_empty = False
+            return False
+        self._knowledge_base_empty = not has_active_documents(self.shop)
+        return self._knowledge_base_empty
+
+    def _knowledge_retry_block(self, query: str, category: str | None) -> dict[str, Any] | None:
+        if self._knowledge_empty():
+            return {
+                'results': [],
+                'knowledge_base_empty': True,
+                'stop_retrying': True,
+                'message': (
+                    'No business knowledge documents are uploaded for this business. '
+                    'Do not call search_knowledge again. Answer any verified catalogue/inventory items you found, '
+                    'and clearly inform the customer that no policy or knowledge documents are uploaded.'
+                ),
+            }
+        if not self._knowledge_attempts:
+            return None
+
+        tokens = _knowledge_tokens(query)
+        for prev in self._knowledge_attempts:
+            same_context = prev['category'] == category
+            if same_context and (tokens == prev['tokens'] or tokens <= prev['tokens']):
+                return {
+                    'results': [],
+                    'duplicate_search': True,
+                    'stop_retrying': True,
+                    'message': (
+                        'You already searched the knowledge base for this topic without finding additional useful excerpts. '
+                        'Only call search_knowledge again if you search a genuinely different topic or category; otherwise '
+                        'inform the customer clearly that the uploaded business documents do not contain this information.'
+                    ),
+                }
+
+        if self._unhelpful_knowledge_calls >= MAX_UNHELPFUL_KNOWLEDGE_SEARCHES:
+            prior_union = frozenset().union(*(attempt['tokens'] for attempt in self._knowledge_attempts))
+            has_new_topic = bool(tokens - prior_union) and all(
+                attempt['category'] != category
+                or (len(tokens & attempt['tokens']) / max(1, len(tokens | attempt['tokens']))) < 0.35
+                for attempt in self._knowledge_attempts
+            )
+            if not has_new_topic or self._unhelpful_knowledge_calls >= MAX_UNHELPFUL_KNOWLEDGE_SEARCHES + 1:
+                return {
+                    'results': [],
+                    'stop_retrying': True,
+                    'message': (
+                        'Repeated knowledge searches did not find relevant business document excerpts. '
+                        'Stop calling search_knowledge and clearly inform the customer that the business '
+                        'knowledge base does not contain the requested information.'
+                    ),
+                }
+        return None
+
+    def _run_knowledge_search(self, query: str, category: str | None) -> dict[str, Any]:
+        if not query:
+            return {'results': [], 'message': 'Provide keywords to search business documents.'}
+        blocked = self._knowledge_retry_block(query, category)
+        if blocked is not None:
+            return blocked
+
+        hits = search_knowledge(self.shop, query, category=category, top_k=5)
+        new_hits = [hit for hit in hits if (hit['document_id'], hit['chunk_index']) not in self._citation_keys]
+        for hit in hits:
+            self._remember_citation(hit)
+
+        tokens = _knowledge_tokens(query)
+        helpful = bool(new_hits)
+        self._knowledge_attempts.append({'tokens': tokens, 'category': category, 'helpful': helpful})
+        if not helpful:
+            self._unhelpful_knowledge_calls += 1
+
+        payload: dict[str, Any] = {
+            'results': [
+                {
+                    'document_id': hit['document_id'],
+                    'title': hit['title'],
+                    'category': hit['category'],
+                    'score': hit['score'],
+                    'content': hit['content'],
+                }
+                for hit in hits
+            ]
+        }
+        if not hits:
+            payload['stop_retrying'] = self._unhelpful_knowledge_calls >= MAX_UNHELPFUL_KNOWLEDGE_SEARCHES
+            payload['message'] = (
+                'No uploaded business documents matched this query. Do not retry with simple synonyms; '
+                'only search again if there is a genuinely new topic or category, otherwise inform the customer '
+                'clearly that the knowledge base does not contain this information.'
+            )
+        elif not new_hits:
+            payload['stop_retrying'] = self._unhelpful_knowledge_calls >= MAX_UNHELPFUL_KNOWLEDGE_SEARCHES
+            payload['message'] = (
+                'This search only returned document excerpts already retrieved earlier. '
+                'If they do not answer the question, do not retry; tell the customer clearly that the '
+                'uploaded business documents do not cover this detail.'
+            )
+        return payload
 
     def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -287,22 +406,8 @@ class AgentToolbox:
 
         if name == 'search_knowledge':
             query = str(args.get('query') or '').strip()
-            category = str(args.get('category') or '').strip() or None
-            hits = search_knowledge(self.shop, query, category=category, top_k=5)
-            for hit in hits:
-                self._remember_citation(hit)
-            return {
-                'results': [
-                    {
-                        'document_id': hit['document_id'],
-                        'title': hit['title'],
-                        'category': hit['category'],
-                        'score': hit['score'],
-                        'content': hit['content'],
-                    }
-                    for hit in hits
-                ]
-            }
+            category = str(args.get('category') or '').strip().lower() or None
+            return self._run_knowledge_search(query, category)
 
         if name == 'check_inventory':
             sku = str(args.get('sku') or '').strip()
@@ -418,6 +523,12 @@ class AgentToolbox:
         if name == 'search_catalogue':
             return f'Found {len(result.get("matches", []))} catalogue match(es)'
         if name == 'search_knowledge':
+            if result.get('knowledge_base_empty'):
+                return 'Knowledge base has no uploaded documents'
+            if result.get('duplicate_search'):
+                return 'Stopped duplicate empty knowledge search'
+            if result.get('stop_retrying') and not result.get('results'):
+                return 'No matching business documents found (stopped retries)'
             return f'Retrieved {len(result.get("results", []))} document excerpt(s)'
         if name == 'check_inventory':
             return f'Checked stock for {result.get("count", 0)} product(s)'
@@ -454,7 +565,10 @@ def _system_instruction(shop: Shop, language_code: str) -> str:
         '1. NEVER guess or invent product names, SKUs, prices, taxes, policies, or stock quantities. Always call '
         '`search_catalogue`, `check_inventory`, or `search_knowledge` to get verified PostgreSQL values.\n'
         '2. When a customer asks about policies, delivery terms, warranties, manuals, or specifications, call '
-        '`search_knowledge` and cite the retrieved business document.\n'
+        '`search_knowledge` and cite the retrieved business document. If `search_knowledge` returns no useful '
+        'excerpts or returns `knowledge_base_empty: true` / `stop_retrying: true`, do NOT retry with synonyms; '
+        'only run another `search_knowledge` call for a genuinely different topic or category, and otherwise '
+        'tell the customer clearly that the business documents do not contain that information.\n'
         '3. If a request is ambiguous (multiple variants like PVC vs CPVC pipes) or missing a quantity, '
         'present the matching options from `search_catalogue` and ask the customer to clarify.\n'
         '4. When the customer wants to place/log an enquiry or get a formal quotation and products/quantities '
@@ -591,17 +705,56 @@ def _build_langgraph(url: str, headers: dict[str, str], system: str, toolbox: Ag
             'pending_calls': [],
         }
 
+    def finalize(state: AgentState) -> dict:
+        response = httpx.post(
+            url,
+            headers=headers,
+            json={
+                'systemInstruction': {'parts': [{'text': system}]},
+                'contents': [
+                    *state['contents'],
+                    {
+                        'role': 'user',
+                        'parts': [{
+                            'text': (
+                                'Do not call any more tools. Provide your final response to the customer using '
+                                'only the verified tool results above, and clearly state if any policy or '
+                                'document information was not found in the knowledge base.'
+                            ),
+                        }],
+                    },
+                ],
+                'tools': AGENT_TOOLS,
+                'toolConfig': {'functionCallingConfig': {'mode': 'NONE'}},
+                'generationConfig': {'temperature': 0.2},
+            },
+            timeout=httpx.Timeout(30.0, connect=6.0),
+        )
+        response.raise_for_status()
+        data = response.json()
+        candidates = data.get('candidates') or []
+        parts = ((candidates[0].get('content') or {}).get('parts') or []) if candidates else []
+        text_parts = [part['text'] for part in parts if isinstance(part, dict) and isinstance(part.get('text'), str)]
+        return {'pending_calls': [], 'reply_text': '\n'.join(text_parts).strip()}
+
     def route_after_gemini(state: AgentState) -> str:
-        if state['pending_calls'] and state['turns'] < MAX_TOOL_TURNS:
+        if state['pending_calls']:
             return 'tools'
         return END
+
+    def route_after_tools(state: AgentState) -> str:
+        if state['turns'] >= MAX_TOOL_TURNS:
+            return 'finalize'
+        return 'gemini'
 
     graph = StateGraph(AgentState)
     graph.add_node('gemini', call_gemini)
     graph.add_node('tools', run_tools)
+    graph.add_node('finalize', finalize)
     graph.add_edge(START, 'gemini')
     graph.add_conditional_edges('gemini', route_after_gemini, {'tools': 'tools', END: END})
-    graph.add_edge('tools', 'gemini')
+    graph.add_conditional_edges('tools', route_after_tools, {'gemini': 'gemini', 'finalize': 'finalize'})
+    graph.add_edge('finalize', END)
     return graph.compile()
 
 
