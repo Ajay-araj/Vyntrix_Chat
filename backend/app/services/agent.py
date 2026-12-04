@@ -1,0 +1,695 @@
+import re
+from typing import Any, TypedDict
+
+import httpx
+from langgraph.graph import END, START, StateGraph
+from sqlalchemy import select
+
+from app.config import analysis_provider, gemini_api_key, gemini_model
+from app.models import Quotation
+from app.schemas import EnquiryCreate
+from app.services.common import DomainError, Shop, get_product
+from app.services.customers import list_customers
+from app.services.enquiries import create_enquiry, get_enquiry, process_enquiry
+from app.services.inventory import list_products, product_categories
+from app.services.matching import extract_items
+from app.services.quotations import get_quote, make_quote
+from app.services.rag import search_knowledge
+from app.services.retrieval import match_catalogue
+from app.services.sarvam import LANGUAGE_BY_CODE, normalize_bcp47
+
+
+MAX_TOOL_TURNS = 6
+
+AGENT_TOOLS = [
+    {
+        'functionDeclarations': [
+            {
+                'name': 'search_catalogue',
+                'description': (
+                    'Search the business product catalogue using Agentic RAG (exact SKU/name, aliases, '
+                    'PostgreSQL trigram fuzzy matching, and semantic vector similarity). '
+                    'Always use this before stating any product name, SKU, price, unit, or stock.'
+                ),
+                'parameters': {
+                    'type': 'OBJECT',
+                    'properties': {
+                        'query': {'type': 'STRING', 'description': 'Product name, SKU, or customer wording to match.'},
+                        'category': {'type': 'STRING', 'description': 'Optional category filter.'},
+                    },
+                    'required': ['query'],
+                },
+            },
+            {
+                'name': 'search_knowledge',
+                'description': (
+                    'Search uploaded business knowledge documents (policies, manuals, product specifications, '
+                    'delivery rules, bulk discounts, FAQs) via RAG.'
+                ),
+                'parameters': {
+                    'type': 'OBJECT',
+                    'properties': {
+                        'query': {'type': 'STRING', 'description': 'Question or keywords to search in business documents.'},
+                        'category': {'type': 'STRING', 'description': 'Optional document category: policy, manual, catalogue_spec, faq, general.'},
+                    },
+                    'required': ['query'],
+                },
+            },
+            {
+                'name': 'check_inventory',
+                'description': (
+                    'Look up live PostgreSQL inventory levels (on_hand, reserved, available, min_stock) '
+                    'and prices for products by SKU, product IDs, or low-stock status.'
+                ),
+                'parameters': {
+                    'type': 'OBJECT',
+                    'properties': {
+                        'sku': {'type': 'STRING', 'description': 'Optional product SKU.'},
+                        'product_ids': {
+                            'type': 'ARRAY',
+                            'items': {'type': 'INTEGER'},
+                            'description': 'Optional list of product IDs.',
+                        },
+                        'low_stock_only': {'type': 'BOOLEAN', 'description': 'True to list only low-stock products.'},
+                    },
+                },
+            },
+            {
+                'name': 'list_product_categories',
+                'description': 'List all product categories currently in this business catalogue.',
+                'parameters': {'type': 'OBJECT', 'properties': {}},
+            },
+            {
+                'name': 'lookup_customer',
+                'description': 'Search existing active customers by name, phone, or email.',
+                'parameters': {
+                    'type': 'OBJECT',
+                    'properties': {
+                        'query': {'type': 'STRING', 'description': 'Customer name, phone, or email snippet.'},
+                    },
+                    'required': ['query'],
+                },
+            },
+            {
+                'name': 'create_enquiry_and_match',
+                'description': (
+                    'Save a formal customer enquiry in PostgreSQL and run structured item extraction and '
+                    'catalogue matching. Use when the customer wants to log an enquiry or prepare a quotation.'
+                ),
+                'parameters': {
+                    'type': 'OBJECT',
+                    'properties': {
+                        'message': {'type': 'STRING', 'description': 'Customer enquiry text with items and quantities.'},
+                        'customer_id': {'type': 'INTEGER', 'description': 'Existing customer ID if known.'},
+                        'customer_name': {'type': 'STRING', 'description': 'Customer name if creating or walk-in.'},
+                        'contact': {'type': 'STRING', 'description': 'Optional customer phone or email.'},
+                    },
+                    'required': ['message'],
+                },
+            },
+            {
+                'name': 'draft_quotation_from_enquiry',
+                'description': (
+                    'Create a draft quotation (PENDING_APPROVAL) in PostgreSQL from a MATCHED enquiry. '
+                    'Server computes exact totals, discounts, and taxes.'
+                ),
+                'parameters': {
+                    'type': 'OBJECT',
+                    'properties': {
+                        'enquiry_id': {'type': 'INTEGER', 'description': 'ID of a MATCHED enquiry.'},
+                    },
+                    'required': ['enquiry_id'],
+                },
+            },
+            {
+                'name': 'get_quotation_status',
+                'description': 'Check the status, totals, validity, and line items of an existing quotation.',
+                'parameters': {
+                    'type': 'OBJECT',
+                    'properties': {
+                        'quotation_id': {'type': 'INTEGER', 'description': 'Quotation database ID.'},
+                        'quote_number': {'type': 'STRING', 'description': 'Quotation reference such as VQ-00001.'},
+                    },
+                },
+            },
+        ]
+    }
+]
+
+
+def _product_snapshot(product, *, confidence: float | None = None, method: str | None = None, reason: str | None = None) -> dict:
+    return {
+        'product_id': product.id,
+        'sku': product.sku,
+        'name': product.name,
+        'category': product.category,
+        'unit': product.unit,
+        'unit_price': str(product.unit_price),
+        'tax_percent': str(product.tax_percent),
+        'on_hand': product.on_hand,
+        'reserved': product.reserved,
+        'available': product.available,
+        'active': product.active,
+        'confidence': confidence,
+        'method': method,
+        'reason': reason,
+    }
+
+
+def _enquiry_snapshot(enquiry) -> dict:
+    return {
+        'id': enquiry.id,
+        'reference': enquiry.reference,
+        'state': enquiry.state,
+        'language': enquiry.language,
+        'customer_name': enquiry.customer.name,
+        'items': [
+            {
+                'id': item.id,
+                'requested': item.requested,
+                'quantity': item.quantity,
+                'product_id': item.product_id,
+                'product_name': item.product.name if item.product else None,
+                'sku': item.product.sku if item.product else None,
+                'available': item.product.available if item.product else None,
+                'unit_price': str(item.product.unit_price) if item.product else None,
+                'method': item.method,
+                'reason': item.reason,
+                'candidates': item.candidates[:4],
+            }
+            for item in enquiry.items
+        ],
+    }
+
+
+def _quote_snapshot(quote) -> dict:
+    return {
+        'id': quote.id,
+        'number': quote.number,
+        'status': quote.status,
+        'version': quote.version,
+        'currency': quote.currency,
+        'customer_name': quote.customer_name,
+        'subtotal': str(quote.subtotal),
+        'discount': str(quote.discount),
+        'tax': str(quote.tax),
+        'total': str(quote.total),
+        'valid_until': quote.valid_until.isoformat(),
+        'items': [
+            {
+                'product_id': line.product_id,
+                'sku': line.sku,
+                'name': line.name,
+                'unit': line.unit,
+                'quantity': line.quantity,
+                'unit_price': str(line.unit_price),
+                'tax_percent': str(line.tax_percent),
+                'total': str(line.total),
+            }
+            for line in quote.items
+        ],
+    }
+
+
+class AgentToolbox:
+    def __init__(self, shop: Shop):
+        self.shop = shop
+        self.matched_products: dict[int, dict] = {}
+        self.citations: list[dict] = []
+        self._citation_keys: set[tuple[int, int]] = set()
+        self.latest_enquiry: dict | None = None
+        self.latest_quotation: dict | None = None
+        self.tool_calls: list[dict] = []
+
+    def _remember_product(self, snapshot: dict):
+        pid = snapshot['product_id']
+        existing = self.matched_products.get(pid)
+        if existing is None or (snapshot.get('confidence') or 0) > (existing.get('confidence') or 0):
+            self.matched_products[pid] = snapshot
+
+    def _remember_citation(self, hit: dict):
+        key = (hit['document_id'], hit['chunk_index'])
+        if key not in self._citation_keys:
+            self._citation_keys.add(key)
+            self.citations.append({
+                'document_id': hit['document_id'],
+                'title': hit['title'],
+                'category': hit['category'],
+                'chunk_index': hit['chunk_index'],
+                'score': hit['score'],
+                'excerpt': hit['excerpt'],
+            })
+
+    def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            result = self._dispatch(name, args or {})
+        except DomainError as error:
+            result = {'error': error.code, 'message': error.message, 'details': error.details}
+        summary = self._summarize(name, result)
+        self.tool_calls.append({'name': name, 'args': args or {}, 'summary': summary})
+        return result
+
+    def _dispatch(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == 'search_catalogue':
+            query = str(args.get('query') or '').strip()
+            category = str(args.get('category') or '').strip()
+            if not query and not category:
+                return {'matches': [], 'reason': 'Provide a product query or category.'}
+            candidates, selected, reason = match_catalogue(self.shop, query) if query else ([], None, '')
+            rows: list[dict] = []
+            seen_ids: set[int] = set()
+            for cand in candidates:
+                product = get_product(self.shop, cand['product_id'])
+                if category and product.category.lower() != category.lower():
+                    continue
+                snap = _product_snapshot(
+                    product,
+                    confidence=cand.get('confidence'),
+                    method=cand.get('method'),
+                    reason=cand.get('reason'),
+                )
+                rows.append(snap)
+                self._remember_product(snap)
+                seen_ids.add(product.id)
+            if not rows or category:
+                for product in list_products(self.shop, query, category, False, True)[:8]:
+                    if product.id in seen_ids:
+                        continue
+                    snap = _product_snapshot(product, method='catalogue_search', reason='Catalogue keyword match.')
+                    rows.append(snap)
+                    self._remember_product(snap)
+                    seen_ids.add(product.id)
+            return {
+                'selected_product_id': selected['product_id'] if selected else None,
+                'reason': reason,
+                'matches': rows[:8],
+            }
+
+        if name == 'search_knowledge':
+            query = str(args.get('query') or '').strip()
+            category = str(args.get('category') or '').strip() or None
+            hits = search_knowledge(self.shop, query, category=category, top_k=5)
+            for hit in hits:
+                self._remember_citation(hit)
+            return {
+                'results': [
+                    {
+                        'document_id': hit['document_id'],
+                        'title': hit['title'],
+                        'category': hit['category'],
+                        'score': hit['score'],
+                        'content': hit['content'],
+                    }
+                    for hit in hits
+                ]
+            }
+
+        if name == 'check_inventory':
+            sku = str(args.get('sku') or '').strip()
+            product_ids = args.get('product_ids') or []
+            low_stock_only = bool(args.get('low_stock_only', False))
+            products = []
+            if product_ids:
+                for pid in product_ids[:20]:
+                    try:
+                        products.append(get_product(self.shop, int(pid)))
+                    except (DomainError, ValueError, TypeError):
+                        continue
+            elif sku:
+                products = list_products(self.shop, sku, '', low_stock_only, True)[:10]
+            else:
+                products = list_products(self.shop, '', '', low_stock_only, True)[:15]
+            snapshots = [_product_snapshot(product) for product in products]
+            for snap in snapshots:
+                self._remember_product(snap)
+            return {'products': snapshots, 'count': len(snapshots)}
+
+        if name == 'list_product_categories':
+            return {'categories': product_categories(self.shop)}
+
+        if name == 'lookup_customer':
+            query = str(args.get('query') or '').strip()
+            customers = list_customers(self.shop, query, True)[:10]
+            return {
+                'customers': [
+                    {
+                        'id': customer.id,
+                        'name': customer.name,
+                        'contact': customer.contact,
+                        'phone': customer.phone,
+                        'email': customer.email,
+                    }
+                    for customer in customers
+                ]
+            }
+
+        if name == 'create_enquiry_and_match':
+            message = str(args.get('message') or '').strip()
+            customer_id = args.get('customer_id')
+            customer_name = str(args.get('customer_name') or '').strip() or None
+            contact = str(args.get('contact') or '').strip() or None
+            if not customer_id and not customer_name:
+                customer_name = 'Walk-in Customer'
+            if customer_id:
+                payload = EnquiryCreate(customer_id=int(customer_id), message=message)
+            else:
+                payload = EnquiryCreate(customer_name=customer_name, contact=contact, message=message)
+            record = create_enquiry(self.shop, payload)
+            self.shop.db.flush()
+            processed = process_enquiry(self.shop, record.id)
+            snap = _enquiry_snapshot(processed)
+            self.latest_enquiry = snap
+            for item in processed.items:
+                if item.product:
+                    self._remember_product(
+                        _product_snapshot(
+                            item.product,
+                            confidence=float(item.confidence) if item.confidence is not None else None,
+                            method=item.method,
+                            reason=item.reason,
+                        )
+                    )
+            return snap
+
+        if name == 'draft_quotation_from_enquiry':
+            enquiry_id = int(args['enquiry_id'])
+            enquiry = get_enquiry(self.shop, enquiry_id)
+            if enquiry.state != 'MATCHED':
+                return {
+                    'error': 'clarification_required',
+                    'message': 'All items and quantities must be confirmed before drafting a quotation.',
+                    'enquiry': _enquiry_snapshot(enquiry),
+                }
+            quote = make_quote(self.shop, enquiry_id)
+            self.shop.db.flush()
+            snap = _quote_snapshot(quote)
+            self.latest_quotation = snap
+            return snap
+
+        if name == 'get_quotation_status':
+            quotation_id = args.get('quotation_id')
+            quote_number = str(args.get('quote_number') or '').strip().upper()
+            if quotation_id is not None:
+                quote = get_quote(self.shop, int(quotation_id))
+            elif quote_number:
+                match = re.match(r'^VQ-0*(\d+)$', quote_number)
+                if not match:
+                    return {'error': 'quote_not_found', 'message': f'Could not parse quotation number {quote_number}.'}
+                quote = self.shop.db.scalar(
+                    select(Quotation).where(
+                        Quotation.id == int(match.group(1)),
+                        Quotation.business_id == self.shop.business_id,
+                    )
+                )
+                if quote is None:
+                    return {'error': 'quote_not_found', 'message': f'Quotation {quote_number} was not found.'}
+            else:
+                return {'error': 'invalid_input', 'message': 'Provide quotation_id or quote_number.'}
+            snap = _quote_snapshot(quote)
+            self.latest_quotation = snap
+            return snap
+
+        return {'error': 'unknown_tool', 'message': f'Tool {name} is not registered.'}
+
+    @staticmethod
+    def _summarize(name: str, result: dict[str, Any]) -> str:
+        if 'error' in result:
+            return f'{name}: {result.get("message", result["error"])}'
+        if name == 'search_catalogue':
+            return f'Found {len(result.get("matches", []))} catalogue match(es)'
+        if name == 'search_knowledge':
+            return f'Retrieved {len(result.get("results", []))} document excerpt(s)'
+        if name == 'check_inventory':
+            return f'Checked stock for {result.get("count", 0)} product(s)'
+        if name == 'list_product_categories':
+            return f'{len(result.get("categories", []))} categories'
+        if name == 'lookup_customer':
+            return f'Found {len(result.get("customers", []))} customer(s)'
+        if name == 'create_enquiry_and_match':
+            return f'Created {result.get("reference")} ({result.get("state")})'
+        if name == 'draft_quotation_from_enquiry':
+            return f'Drafted {result.get("number")} ({result.get("currency")} {result.get("total")})'
+        if name == 'get_quotation_status':
+            return f'{result.get("number")} is {result.get("status")}'
+        return name
+
+
+class AgentState(TypedDict):
+    contents: list[dict]
+    pending_calls: list[dict]
+    reply_text: str
+    turns: int
+
+
+def _system_instruction(shop: Shop, language_code: str) -> str:
+    lang = LANGUAGE_BY_CODE.get(language_code)
+    lang_label = f'{lang.name} ({lang.native_name}, {lang.code})' if lang else language_code
+    return (
+        f'You are VYNTRIX CHAT, the Agentic AI business operations assistant for {shop.business.name} '
+        f'(currency: {shop.business.currency}, business type: {shop.business.business_type or "SMB"}). '
+        f'The customer selected language: {lang_label}. Always reply clearly, politely, and concisely in '
+        f'that language (unless the user explicitly writes in another language), formatted cleanly so it sounds '
+        f'natural when spoken aloud via Text-to-Speech.\n\n'
+        'Rules:\n'
+        '1. NEVER guess or invent product names, SKUs, prices, taxes, policies, or stock quantities. Always call '
+        '`search_catalogue`, `check_inventory`, or `search_knowledge` to get verified PostgreSQL values.\n'
+        '2. When a customer asks about policies, delivery terms, warranties, manuals, or specifications, call '
+        '`search_knowledge` and cite the retrieved business document.\n'
+        '3. If a request is ambiguous (multiple variants like PVC vs CPVC pipes) or missing a quantity, '
+        'present the matching options from `search_catalogue` and ask the customer to clarify.\n'
+        '4. When the customer wants to place/log an enquiry or get a formal quotation and products/quantities '
+        'are clear, call `create_enquiry_and_match`, and if `state == "MATCHED"`, you may call '
+        '`draft_quotation_from_enquiry` to generate a draft quotation (PENDING_APPROVAL for owner approval).\n'
+        '5. Remind the customer if an item has insufficient stock or if a draft quotation requires owner approval.'
+    )
+
+
+def _infer_intent(message: str, tool_calls: list[dict]) -> str:
+    names = {call['name'] for call in tool_calls}
+    if 'draft_quotation_from_enquiry' in names:
+        return 'quotation_drafted'
+    if 'get_quotation_status' in names:
+        return 'quotation_status'
+    if 'create_enquiry_and_match' in names:
+        return 'enquiry_created'
+    if 'search_knowledge' in names:
+        return 'knowledge_lookup'
+    if 'check_inventory' in names:
+        return 'inventory_lookup'
+    if 'search_catalogue' in names:
+        return 'product_enquiry'
+    lower = message.lower()
+    if any(word in lower for word in ('quote', 'quotation', 'price', 'cost', 'rate')):
+        return 'quotation_enquiry'
+    if any(word in lower for word in ('stock', 'available', 'inventory')):
+        return 'inventory_lookup'
+    return 'general_assistant'
+
+
+def _mock_agent_chat(shop: Shop, message: str, language_code: str, toolbox: AgentToolbox,
+                     customer_id: int | None = None, customer_name: str | None = None,
+                     contact: str | None = None, create_enquiry_flag: bool = False) -> dict:
+    extracted = extract_items(message)
+    for item in extracted:
+        toolbox.execute('search_catalogue', {'query': item.requested})
+    if not extracted:
+        toolbox.execute('search_catalogue', {'query': message[:120]})
+    if not toolbox.matched_products:
+        toolbox.execute('search_knowledge', {'query': message[:120]})
+
+    if create_enquiry_flag:
+        enq = toolbox.execute('create_enquiry_and_match', {
+            'message': message,
+            'customer_id': customer_id,
+            'customer_name': customer_name,
+            'contact': contact,
+        })
+        if enq.get('state') == 'MATCHED':
+            toolbox.execute('draft_quotation_from_enquiry', {'enquiry_id': enq['id']})
+
+    products = list(toolbox.matched_products.values())
+    if toolbox.latest_quotation:
+        q = toolbox.latest_quotation
+        reply = (
+            f'Created {toolbox.latest_enquiry["reference"]} and drafted quotation {q["number"]} '
+            f'for {q["currency"]} {q["total"]} (pending owner approval).'
+        )
+    elif toolbox.latest_enquiry:
+        e = toolbox.latest_enquiry
+        reply = f'Logged enquiry {e["reference"]} ({e["state"]}). Review any items needing clarification.'
+    elif products:
+        lines = [
+            f'{p["name"]} ({p["sku"]}): {shop.business.currency} {p["unit_price"]} per {p["unit"]}, {p["available"]} available'
+            for p in products[:4]
+        ]
+        reply = 'Verified from catalogue & inventory: ' + '; '.join(lines) + '.'
+    elif toolbox.citations:
+        first = toolbox.citations[0]
+        reply = f'From {first["title"]}: {first["excerpt"]}'
+    else:
+        reply = 'I could not find matching products or documents. Please share the product name, SKU, or policy question.'
+
+    return {
+        'reply': reply,
+        'intent': _infer_intent(message, toolbox.tool_calls),
+        'language_code': language_code,
+        'provider': 'mock',
+        'matched_products': products,
+        'citations': toolbox.citations,
+        'tool_calls': toolbox.tool_calls,
+        'enquiry': toolbox.latest_enquiry,
+        'quotation': toolbox.latest_quotation,
+    }
+
+
+def _build_langgraph(url: str, headers: dict[str, str], system: str, toolbox: AgentToolbox):
+    def call_gemini(state: AgentState) -> dict:
+        response = httpx.post(
+            url,
+            headers=headers,
+            json={
+                'systemInstruction': {'parts': [{'text': system}]},
+                'contents': state['contents'],
+                'tools': AGENT_TOOLS,
+                'generationConfig': {'temperature': 0.2},
+            },
+            timeout=httpx.Timeout(30.0, connect=6.0),
+        )
+        response.raise_for_status()
+        data = response.json()
+        candidates = data.get('candidates') or []
+        if not candidates:
+            raise DomainError(503, 'ai_unavailable', 'Gemini returned no response.')
+        parts = (candidates[0].get('content') or {}).get('parts') or []
+        function_calls = [part['functionCall'] for part in parts if isinstance(part, dict) and 'functionCall' in part]
+        text_parts = [part['text'] for part in parts if isinstance(part, dict) and isinstance(part.get('text'), str)]
+        if function_calls:
+            return {
+                'contents': [*state['contents'], {'role': 'model', 'parts': parts}],
+                'pending_calls': function_calls,
+                'turns': state['turns'] + 1,
+            }
+        return {
+            'pending_calls': [],
+            'reply_text': '\n'.join(text_parts).strip(),
+        }
+
+    def run_tools(state: AgentState) -> dict:
+        response_parts = []
+        for call in state['pending_calls']:
+            fn_name = call.get('name', '')
+            fn_args = call.get('args') or {}
+            fn_result = toolbox.execute(fn_name, fn_args)
+            response_parts.append({
+                'functionResponse': {
+                    'name': fn_name,
+                    'response': {'result': fn_result},
+                }
+            })
+        return {
+            'contents': [*state['contents'], {'role': 'user', 'parts': response_parts}],
+            'pending_calls': [],
+        }
+
+    def route_after_gemini(state: AgentState) -> str:
+        if state['pending_calls'] and state['turns'] < MAX_TOOL_TURNS:
+            return 'tools'
+        return END
+
+    graph = StateGraph(AgentState)
+    graph.add_node('gemini', call_gemini)
+    graph.add_node('tools', run_tools)
+    graph.add_edge(START, 'gemini')
+    graph.add_conditional_edges('gemini', route_after_gemini, {'tools': 'tools', END: END})
+    graph.add_edge('tools', 'gemini')
+    return graph.compile()
+
+
+def run_agent_chat(
+    shop: Shop,
+    *,
+    message: str,
+    preferred_language: str = 'en-IN',
+    history: list[dict[str, str]] | None = None,
+    customer_id: int | None = None,
+    customer_name: str | None = None,
+    contact: str | None = None,
+    create_enquiry_flag: bool = False,
+) -> dict:
+    language_code = normalize_bcp47(preferred_language, allow_unknown=False)
+    toolbox = AgentToolbox(shop)
+    provider = analysis_provider()
+
+    if provider == 'mock':
+        return _mock_agent_chat(
+            shop,
+            message,
+            language_code,
+            toolbox,
+            customer_id=customer_id,
+            customer_name=customer_name,
+            contact=contact,
+            create_enquiry_flag=create_enquiry_flag,
+        )
+
+    key = gemini_api_key()
+    model = gemini_model()
+    if not key:
+        raise DomainError(
+            503,
+            'ai_unavailable',
+            'Gemini AI is not configured. Set GEMINI_API_KEY and VYNTRIX_AI_MODE=gemini on the server.',
+        )
+
+    contents: list[dict] = []
+    for turn in (history or [])[-8:]:
+        role = 'model' if turn.get('role') == 'assistant' else 'user'
+        text = str(turn.get('text') or '').strip()
+        if text:
+            contents.append({'role': role, 'parts': [{'text': text}]})
+
+    user_context = [f'Customer message: {message}']
+    if customer_id:
+        user_context.append(f'Active customer_id: {customer_id}')
+    elif customer_name:
+        user_context.append(f'Customer name: {customer_name}' + (f' (contact: {contact})' if contact else ''))
+    if create_enquiry_flag:
+        user_context.append('Instruction: Log this request as a formal enquiry and draft a quotation if all items match.')
+    contents.append({'role': 'user', 'parts': [{'text': '\n'.join(user_context)}]})
+
+    system = _system_instruction(shop, language_code)
+    url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
+    headers = {'x-goog-api-key': key, 'Content-Type': 'application/json'}
+    app_graph = _build_langgraph(url, headers, system, toolbox)
+
+    try:
+        final_state = app_graph.invoke({
+            'contents': contents,
+            'pending_calls': [],
+            'reply_text': '',
+            'turns': 0,
+        })
+    except DomainError:
+        raise
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        raise DomainError(
+            503,
+            'ai_unavailable',
+            'Gemini AI assistant is temporarily unavailable. Please retry in a moment.',
+        ) from None
+
+    reply_text = (final_state.get('reply_text') or '').strip()
+    if not reply_text:
+        reply_text = 'I checked the catalogue and records; please refine your request to continue.'
+
+    return {
+        'reply': reply_text,
+        'intent': _infer_intent(message, toolbox.tool_calls),
+        'language_code': language_code,
+        'provider': 'gemini',
+        'matched_products': list(toolbox.matched_products.values()),
+        'citations': toolbox.citations,
+        'tool_calls': toolbox.tool_calls,
+        'enquiry': toolbox.latest_enquiry,
+        'quotation': toolbox.latest_quotation,
+    }

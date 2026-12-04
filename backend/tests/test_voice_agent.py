@@ -1,0 +1,280 @@
+import base64
+from decimal import Decimal
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app.services import agent, sarvam
+from app.services.common import DomainError
+
+
+def test_sarvam_supported_languages_prioritize_five_indian_languages():
+    codes = [item['code'] for item in sarvam.supported_languages()]
+    assert codes == ['en-IN', 'kn-IN', 'ml-IN', 'hi-IN', 'ta-IN']
+
+
+def test_sarvam_stt_contract_and_auto_detect(monkeypatch):
+    monkeypatch.setenv('SARVAM_API_KEY', 'test-sarvam-key')
+    monkeypatch.setenv('SARVAM_STT_MODEL', 'saaras:v4')
+
+    def transport(url, *, headers, files, data, timeout):
+        assert url == 'https://api.sarvam.ai/speech-to-text'
+        assert headers == {'api-subscription-key': 'test-sarvam-key'}
+        assert files['file'][0] == 'voice.webm'
+        assert files['file'][1] == b'RIFF-audio'
+        assert data == {'model': 'saaras:v4', 'language_code': 'kn-IN', 'mode': 'transcribe'}
+        assert timeout is not None
+        return httpx.Response(200, request=httpx.Request('POST', url), json={
+            'request_id': 'req-stt-1',
+            'transcript': 'ನನಗೆ 10 ಸಿಮೆಂಟ್ ಬ್ಯಾಗ್ ಬೇಕು',
+            'language_code': 'kn-IN',
+            'language_probability': 0.99,
+        })
+
+    monkeypatch.setattr(sarvam.httpx, 'post', transport)
+    result = sarvam.speech_to_text(b'RIFF-audio', filename='voice.webm', language_code='kn-IN')
+    assert result['transcript'] == 'ನನಗೆ 10 ಸಿಮೆಂಟ್ ಬ್ಯಾಗ್ ಬೇಕು'
+    assert result['language_code'] == 'kn-IN'
+    assert result['model'] == 'saaras:v4'
+
+
+def test_sarvam_tts_routes_malayalam_to_bulbul_v3_and_others_to_v4_flash(monkeypatch):
+    monkeypatch.setenv('SARVAM_API_KEY', 'test-sarvam-key')
+    monkeypatch.setenv('SARVAM_TTS_MODEL', 'bulbul:v4-flash')
+    calls = []
+
+    def transport(url, *, headers, json, timeout):
+        assert url == 'https://api.sarvam.ai/text-to-speech'
+        assert headers['api-subscription-key'] == 'test-sarvam-key'
+        calls.append(json)
+        return httpx.Response(200, request=httpx.Request('POST', url), json={
+            'request_id': 'req-tts-1',
+            'audios': [base64.b64encode(b'WAVDATA').decode('ascii')],
+        })
+
+    monkeypatch.setattr(sarvam.httpx, 'post', transport)
+
+    tamil = sarvam.text_to_speech('வணக்கம் **Vyntrix**!', language_code='ta-IN')
+    assert tamil['model'] == 'bulbul:v4-flash'
+    assert tamil['speaker'] == 'aravind_ta_ads'
+    assert calls[-1]['text'] == 'வணக்கம் Vyntrix!'
+
+    malayalam = sarvam.text_to_speech('നമസ്കാരം', language_code='ml-IN')
+    assert malayalam['model'] == 'bulbul:v3'
+    assert malayalam['speaker'] == 'pooja'
+    assert calls[-1]['language_code'] == 'ml-IN'
+
+
+def test_sarvam_translate_and_lid_contracts(monkeypatch):
+    monkeypatch.setenv('SARVAM_API_KEY', 'test-sarvam-key')
+
+    def transport(url, *, headers, json, timeout):
+        assert headers['api-subscription-key'] == 'test-sarvam-key'
+        if url.endswith('/text-lid'):
+            return httpx.Response(200, request=httpx.Request('POST', url), json={
+                'language_code': 'hi-IN',
+                'script_code': 'Deva',
+            })
+        assert url.endswith('/translate')
+        assert json == {'input': 'I need cement', 'source_language_code': 'en-IN', 'target_language_code': 'hi-IN'}
+        return httpx.Response(200, request=httpx.Request('POST', url), json={
+            'translated_text': 'मुझे सीमेंट चाहिए',
+            'source_language_code': 'en-IN',
+        })
+
+    monkeypatch.setattr(sarvam.httpx, 'post', transport)
+    assert sarvam.identify_language('नमस्ते')['language_code'] == 'hi-IN'
+    translated = sarvam.translate_text('I need cement', target_language_code='hi-IN', source_language_code='en-IN')
+    assert translated['translated_text'] == 'मुझे सीमेंट चाहिए'
+
+
+def test_sarvam_requires_api_key(monkeypatch):
+    monkeypatch.delenv('SARVAM_API_KEY', raising=False)
+    with pytest.raises(DomainError, match='not configured') as error:
+        sarvam.speech_to_text(b'audio')
+    assert error.value.code == 'voice_unavailable'
+
+
+def test_gemini_agent_tool_calling_coordinates_catalogue_and_inventory(monkeypatch):
+    monkeypatch.setenv('VYNTRIX_AI_MODE', 'gemini')
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-gemini-key')
+    monkeypatch.setenv('GEMINI_MODEL', 'gemini-2.5-flash')
+
+    fake_product = SimpleNamespace(
+        id=42,
+        sku='BLD-CEM50',
+        name='OPC Cement 50 kg',
+        category='Building Materials',
+        unit='bag',
+        unit_price=Decimal('410.00'),
+        tax_percent=Decimal('28.00'),
+        on_hand=120,
+        reserved=20,
+        available=100,
+        active=True,
+    )
+    fake_shop = SimpleNamespace(
+        business_id=1,
+        business=SimpleNamespace(
+            name='Suvarna Hardware',
+            currency='INR',
+            business_type='Hardware',
+            preferred_language='Kannada',
+        ),
+        db=SimpleNamespace(),
+        actor=SimpleNamespace(id=1, role='owner', name='Owner'),
+    )
+
+    monkeypatch.setattr(
+        agent,
+        'match_catalogue',
+        lambda _shop, _q: (
+            [{'product_id': 42, 'name': 'OPC Cement 50 kg', 'sku': 'BLD-CEM50',
+              'confidence': 0.99, 'method': 'exact', 'reason': 'Exact match'}],
+            {'product_id': 42},
+            'Exact match',
+        ),
+    )
+    monkeypatch.setattr(agent, 'get_product', lambda _shop, pid: fake_product if pid == 42 else None)
+
+    turn_counter = {'n': 0}
+
+    def gemini_transport(url, *, headers, json, timeout):
+        assert url == 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+        assert headers['x-goog-api-key'] == 'test-gemini-key'
+        turn_counter['n'] += 1
+        if turn_counter['n'] == 1:
+            assert json['tools'] == agent.AGENT_TOOLS
+            return httpx.Response(200, request=httpx.Request('POST', url), json={
+                'candidates': [{'content': {'parts': [
+                    {'functionCall': {'name': 'search_catalogue', 'args': {'query': 'cement'}}}
+                ]}}],
+            })
+        assert json['contents'][-1]['parts'][0]['functionResponse']['name'] == 'search_catalogue'
+        return httpx.Response(200, request=httpx.Request('POST', url), json={
+            'candidates': [{'content': {'parts': [
+                {'text': 'OPC Cement 50 kg (BLD-CEM50) costs INR 410.00 per bag with 100 bags available.'}
+            ]}}],
+        })
+
+    monkeypatch.setattr(agent.httpx, 'post', gemini_transport)
+    result = agent.run_agent_chat(fake_shop, message='ಸಿಮೆಂಟ್ ಬೆಲೆ ಎಷ್ಟು?', preferred_language='kn-IN')
+    assert result['provider'] == 'gemini'
+    assert result['language_code'] == 'kn-IN'
+    assert '410.00' in result['reply']
+    assert result['tool_calls'][0]['name'] == 'search_catalogue'
+    assert result['matched_products'][0]['sku'] == 'BLD-CEM50'
+    assert result['matched_products'][0]['available'] == 100
+
+
+def test_voice_and_chat_fastapi_routes_without_db(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import dependencies
+    from app.main import app
+
+    monkeypatch.setenv('SARVAM_API_KEY', 'test-sarvam-key')
+    monkeypatch.setenv('VYNTRIX_AI_MODE', 'gemini')
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-gemini-key')
+
+    fake_db = SimpleNamespace(commit=lambda: None, flush=lambda: None)
+    fake_shop = SimpleNamespace(
+        business_id=1,
+        business=SimpleNamespace(name='Suvarna Hardware', currency='INR', business_type='Hardware', preferred_language='Kannada'),
+        db=fake_db,
+        actor=SimpleNamespace(id=1, role='owner', name='Owner'),
+    )
+    app.dependency_overrides[dependencies.current_shop] = lambda: fake_shop
+
+    def fake_http_post(url, **kwargs):
+        if url.endswith('/speech-to-text'):
+            return httpx.Response(200, request=httpx.Request('POST', url), json={
+                'request_id': 'r1',
+                'transcript': 'എനിക്ക് സിമന്റ് വില അറിയണം',
+                'language_code': 'ml-IN',
+            })
+        if url.endswith('/text-to-speech'):
+            assert kwargs['json']['model'] == 'bulbul:v3'
+            return httpx.Response(200, request=httpx.Request('POST', url), json={
+                'request_id': 'r2',
+                'audios': [base64.b64encode(b'WAV').decode('ascii')],
+            })
+        if 'generativelanguage.googleapis.com' in url:
+            return httpx.Response(200, request=httpx.Request('POST', url), json={
+                'candidates': [{'content': {'parts': [{'text': 'സിമന്റ് ബാഗിന് INR 410 ആണ്.'}]}}],
+            })
+        raise AssertionError(f'Unexpected URL {url}')
+
+    monkeypatch.setattr(httpx, 'post', fake_http_post)
+
+    try:
+        with TestClient(app) as client:
+            langs = client.get('/api/v1/voice/languages')
+            assert langs.status_code == 200
+            assert [row['code'] for row in langs.json()['languages']] == ['en-IN', 'kn-IN', 'ml-IN', 'hi-IN', 'ta-IN']
+
+            stt = client.post(
+                '/api/v1/voice/stt',
+                files={'file': ('enquiry.webm', b'audio-bytes', 'audio/webm')},
+                data={'language_code': 'ml-IN', 'mode': 'transcribe'},
+            )
+            assert stt.status_code == 200
+            assert stt.json()['transcript'] == 'എനിക്ക് സിമന്റ് വില അറിയണം'
+
+            chat = client.post('/api/v1/chat', json={
+                'message': stt.json()['transcript'],
+                'preferred_language': 'ml-IN',
+                'speak_response': True,
+            })
+            assert chat.status_code == 200, chat.text
+            body = chat.json()
+            assert body['provider'] == 'gemini'
+            assert body['tts_model'] == 'bulbul:v3'
+            assert body['audio_base64'] == base64.b64encode(b'WAV').decode('ascii')
+    finally:
+        app.dependency_overrides.pop(dependencies.current_shop, None)
+
+
+def test_voice_and_chat_endpoints_integration(client_db, monkeypatch):
+    client, _ = client_db
+    monkeypatch.setenv('SARVAM_API_KEY', 'test-sarvam-key')
+
+    def fake_sarvam_post(url, *, headers, **kwargs):
+        if url.endswith('/speech-to-text'):
+            return httpx.Response(200, request=httpx.Request('POST', url), json={
+                'request_id': 'r1',
+                'transcript': 'I need 2 bags of cement',
+                'language_code': 'en-IN',
+            })
+        if url.endswith('/text-to-speech'):
+            return httpx.Response(200, request=httpx.Request('POST', url), json={
+                'request_id': 'r2',
+                'audios': [base64.b64encode(b'WAV').decode('ascii')],
+            })
+        raise AssertionError(f'Unexpected URL {url}')
+
+    monkeypatch.setattr(sarvam.httpx, 'post', fake_sarvam_post)
+
+    langs = client.get('/api/v1/voice/languages')
+    assert langs.status_code == 200
+    assert langs.json()['voice_provider'] == 'sarvam'
+
+    stt = client.post(
+        '/api/v1/voice/stt',
+        files={'file': ('enquiry.webm', b'audio-bytes', 'audio/webm')},
+        data={'language_code': 'en-IN', 'mode': 'transcribe'},
+    )
+    assert stt.status_code == 200
+    assert stt.json()['transcript'] == 'I need 2 bags of cement'
+
+    chat = client.post('/api/v1/chat', json={
+        'message': stt.json()['transcript'],
+        'preferred_language': 'en-IN',
+        'create_enquiry': True,
+        'speak_response': True,
+    })
+    assert chat.status_code == 200, chat.text
+    body = chat.json()
+    assert body['enquiry'] is not None
+    assert body['quotation'] is not None
+    assert body['audio_base64'] is not None
