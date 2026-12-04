@@ -30,6 +30,15 @@ export type ChatStructuredBlock =
   | { type: 'approval_request'; quotation_id: number; quote_number: string; message: string }
   | { type: 'follow_up'; title: string; due_date: string; status: string; customer_name: string }
 
+export interface RagCitation {
+  document_id: number
+  title: string
+  category: string
+  chunk_index: number
+  score: number
+  excerpt: string
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant' | 'system'
@@ -37,6 +46,7 @@ export interface ChatMessage {
   created_at: string
   language?: string
   audio_url?: string | null
+  citations?: RagCitation[]
   structured?: ChatStructuredBlock[]
   error?: string | null
 }

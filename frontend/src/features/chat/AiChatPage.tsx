@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   ArrowDown,
+  BookOpen,
   Check,
   ClipboardList,
   Eraser,
@@ -408,6 +409,34 @@ export function AiChatPage({ account }: { account: Account }) {
                         )}
                       </div>
                     </div>
+
+                    {msg.citations && msg.citations.length > 0 && (
+                      <div className="rounded-2xl border border-[#202020] bg-[#050505] p-3.5 text-xs">
+                        <p className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#898989]">
+                          <BookOpen className="h-3.5 w-3.5 text-[#F2F2ED]" />
+                          Knowledge Citations ({msg.citations.length})
+                        </p>
+                        <ul className="space-y-2">
+                          {msg.citations.map((cite) => (
+                            <li
+                              key={`${cite.document_id}-${cite.chunk_index}`}
+                              className="rounded-xl border border-[#202020] bg-[#000000] p-2.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium text-[#F2F2ED]">{cite.title}</span>
+                                <div className="flex items-center gap-1.5">
+                                  <Badge tone="neutral">{cite.category}</Badge>
+                                  <span className="font-mono-num text-[11px] text-[#898989]">
+                                    {Math.round(cite.score * 100)}%
+                                  </span>
+                                </div>
+                              </div>
+                              <p className="mt-1 text-[#898989] leading-relaxed">{cite.excerpt}</p>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
 
                     {msg.structured && msg.structured.length > 0 && (
                       <div className="space-y-3">

@@ -431,3 +431,99 @@ def test_agent_retry_guard_blocks_duplicates_allows_meaningful_change_and_finali
     final_res = agent.run_agent_chat(fake_shop, message='Do you accept Euro wire transfers?', preferred_language='en-IN')
     assert call_count['n'] == agent.MAX_TOOL_TURNS + 1
     assert 'do not cover export wire transfers' in final_res['reply']
+
+
+def test_agent_create_enquiry_avoids_duplicates_and_chat_routes_expose_blocks(client_db, monkeypatch):
+    from sqlalchemy import select
+    from app.models import Business, Enquiry, User
+    from app.services.common import Shop
+
+    client, sessions = client_db
+
+    # 1. Verify AgentToolbox reuses the existing enquiry instead of creating duplicates on retry.
+    products = client.get('/api/v1/products?search=CEM-OPC53').json()
+    cement = next(p for p in products if p['sku'] == 'CEM-OPC53')
+    initial_enquiries = client.get('/api/v1/enquiries').json()
+    initial_count = len(initial_enquiries)
+
+    with sessions.begin() as db:
+        biz = db.scalar(select(Business).where(Business.slug == 'suvarna-hardware'))
+        owner = db.scalar(select(User).where(User.business_id == biz.id, User.role == 'owner').order_by(User.id))
+        shop = Shop(db=db, actor=owner)
+        toolbox = agent.AgentToolbox(shop)
+
+        first = toolbox.execute('create_enquiry_and_match', {
+            'message': 'Need 5 pipes',
+            'customer_name': 'Walk-in Customer',
+        })
+        assert first['state'] == 'NEEDS_CLARIFICATION'
+
+        second = toolbox.execute('create_enquiry_and_match', {
+            'message': '5 bags of OPC 53 Cement',
+            'items': [{'product_id': cement['id'], 'quantity': 5}],
+        })
+        assert second['id'] == first['id']
+        assert second['state'] == 'MATCHED'
+        assert second['items'][0]['product_id'] == cement['id']
+        assert second['items'][0]['quantity'] == 5
+
+        third = toolbox.execute('create_enquiry_and_match', {
+            'message': '5 bags of OPC 53 Cement',
+        })
+        assert third['id'] == first['id']
+        assert third.get('already_created') is True
+
+        quote = toolbox.execute('draft_quotation_from_enquiry', {'enquiry_id': second['id']})
+        assert quote['status'] == 'PENDING_APPROVAL'
+
+    after_enquiries = client.get('/api/v1/enquiries').json()
+    assert len(after_enquiries) == initial_count + 1
+
+    # 2. Verify /chat/messages & /chat/threads/{id} expose RAG citations and structured workflow blocks.
+    pdf_bytes = _make_pdf_bytes('Free delivery within 24 hours on cement orders above INR 5000.')
+    up = client.post(
+        '/api/v1/knowledge/documents',
+        files={'file': ('delivery.pdf', pdf_bytes, 'application/pdf')},
+        data={'title': 'Delivery Policy', 'category': 'policy'},
+    )
+    assert up.status_code == 201
+
+    res = client.post('/api/v1/chat/messages', json={
+        'message': 'What is your free delivery policy?',
+        'language': 'en-IN',
+    })
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert len(body['assistant_message']['citations']) >= 1
+    assert body['assistant_message']['citations'][0]['title'] == 'Delivery Policy'
+
+    # Also test structured enquiry_summary, quotation_preview, and approval_request in /chat/messages.
+    monkeypatch.setattr(
+        'app.chat_routes.run_agent_chat',
+        lambda *_a, **_kw: {
+            'reply': f'Drafted {quote["number"]} from {second["reference"]}.',
+            'intent': 'quotation_drafted',
+            'language_code': 'en-IN',
+            'provider': 'gemini',
+            'matched_products': [],
+            'citations': body['assistant_message']['citations'],
+            'tool_calls': [],
+            'enquiry': {'id': second['id']},
+            'quotation': {'id': quote['id']},
+        },
+    )
+    res2 = client.post('/api/v1/chat/messages', json={
+        'thread_id': int(body['thread_id']),
+        'message': 'Draft a quote for 5 bags of cement',
+        'language': 'en-IN',
+    })
+    assert res2.status_code == 200, res2.text
+    blocks = {b['type']: b for b in res2.json()['assistant_message']['structured']}
+    assert 'enquiry_summary' in blocks and blocks['enquiry_summary']['enquiry']['id'] == second['id']
+    assert 'quotation_preview' in blocks and blocks['quotation_preview']['quotation']['id'] == quote['id']
+    assert 'approval_request' in blocks and blocks['approval_request']['quotation_id'] == quote['id']
+
+    thread = client.get(f'/api/v1/chat/threads/{body["thread_id"]}').json()
+    last_msg = thread['messages'][-1]
+    assert len(last_msg['citations']) >= 1
+    assert {b['type'] for b in last_msg['structured']} >= {'enquiry_summary', 'quotation_preview', 'approval_request'}

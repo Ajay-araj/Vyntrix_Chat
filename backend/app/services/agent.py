@@ -7,10 +7,10 @@ from sqlalchemy import select
 
 from app.config import analysis_provider, gemini_api_key, gemini_model
 from app.models import Quotation
-from app.schemas import EnquiryCreate
+from app.schemas import EnquiryCreate, ManualItem
 from app.services.common import DomainError, Shop, get_product
 from app.services.customers import list_customers
-from app.services.enquiries import create_enquiry, get_enquiry, process_enquiry
+from app.services.enquiries import add_manual_item, create_enquiry, get_enquiry, process_enquiry
 from app.services.inventory import list_products, product_categories
 from app.services.matching import extract_items, normalize
 from app.services.quotations import get_quote, make_quote
@@ -105,13 +105,28 @@ AGENT_TOOLS = [
             {
                 'name': 'create_enquiry_and_match',
                 'description': (
-                    'Save a formal customer enquiry in PostgreSQL and run structured item extraction and '
-                    'catalogue matching. Use when the customer wants to log an enquiry or prepare a quotation.'
+                    'Save a formal customer enquiry in PostgreSQL and attach matched catalogue items. '
+                    'Pass confirmed `items` ([{product_id, quantity}]) whenever you have already verified exact '
+                    'product_id(s) via search_catalogue/check_inventory. Pass `enquiry_id` to update an existing '
+                    'enquiry instead of creating a duplicate.'
                 ),
                 'parameters': {
                     'type': 'OBJECT',
                     'properties': {
                         'message': {'type': 'STRING', 'description': 'Customer enquiry text with items and quantities.'},
+                        'enquiry_id': {'type': 'INTEGER', 'description': 'Optional existing enquiry ID to update instead of creating a new one.'},
+                        'items': {
+                            'type': 'ARRAY',
+                            'description': 'Optional verified catalogue items with confirmed product_id and integer quantity.',
+                            'items': {
+                                'type': 'OBJECT',
+                                'properties': {
+                                    'product_id': {'type': 'INTEGER', 'description': 'Verified catalogue product ID.'},
+                                    'quantity': {'type': 'INTEGER', 'description': 'Positive integer quantity.'},
+                                },
+                                'required': ['product_id', 'quantity'],
+                            },
+                        },
                         'customer_id': {'type': 'INTEGER', 'description': 'Existing customer ID if known.'},
                         'customer_name': {'type': 'STRING', 'description': 'Customer name if creating or walk-in.'},
                         'contact': {'type': 'STRING', 'description': 'Optional customer phone or email.'},
@@ -359,6 +374,87 @@ class AgentToolbox:
             )
         return payload
 
+    def _parse_confirmed_items(self, raw_items: Any) -> list[ManualItem]:
+        if not isinstance(raw_items, list) or not raw_items:
+            return []
+        parsed: list[ManualItem] = []
+        for entry in raw_items[:30]:
+            if not isinstance(entry, dict):
+                raise DomainError(422, 'invalid_input', 'Each confirmed item must include product_id and quantity.')
+            try:
+                pid = int(entry['product_id'])
+                qty = int(entry['quantity'])
+            except (KeyError, TypeError, ValueError):
+                raise DomainError(422, 'invalid_input', 'Each confirmed item must include valid integer product_id and quantity.') from None
+            parsed.append(ManualItem(product_id=pid, quantity=qty))
+        return parsed
+
+    def _run_create_enquiry_and_match(self, args: dict[str, Any]) -> dict[str, Any]:
+        message = str(args.get('message') or '').strip()
+        if not message:
+            raise DomainError(422, 'invalid_input', 'Provide an enquiry message.')
+        confirmed_items = self._parse_confirmed_items(args.get('items'))
+        requested_id = args.get('enquiry_id')
+        existing_id = int(requested_id) if requested_id is not None else (
+            self.latest_enquiry['id'] if self.latest_enquiry else None
+        )
+
+        if existing_id is not None:
+            record = get_enquiry(self.shop, existing_id, lock=True)
+            if record.quotation is not None:
+                snap = _enquiry_snapshot(record)
+                self.latest_enquiry = snap
+                return {**snap, 'already_created': True, 'message': 'Enquiry already has a quotation.'}
+            if confirmed_items:
+                record.items.clear()
+                self.shop.db.flush()
+                for item in confirmed_items:
+                    record = add_manual_item(self.shop, record.id, item)
+                processed = record
+            elif record.state == 'MATCHED':
+                snap = _enquiry_snapshot(record)
+                self.latest_enquiry = snap
+                return {
+                    **snap,
+                    'already_created': True,
+                    'message': 'Enquiry is already MATCHED. Call draft_quotation_from_enquiry with this enquiry_id.',
+                }
+            else:
+                processed = process_enquiry(self.shop, record.id, message=message)
+        else:
+            customer_id = args.get('customer_id')
+            customer_name = str(args.get('customer_name') or '').strip() or None
+            contact = str(args.get('contact') or '').strip() or None
+            if not customer_id and not customer_name:
+                customer_name = 'Walk-in Customer'
+            payload = (
+                EnquiryCreate(customer_id=int(customer_id), message=message)
+                if customer_id
+                else EnquiryCreate(customer_name=customer_name, contact=contact, message=message)
+            )
+            record = create_enquiry(self.shop, payload)
+            self.shop.db.flush()
+            if confirmed_items:
+                for item in confirmed_items:
+                    record = add_manual_item(self.shop, record.id, item)
+                processed = record
+            else:
+                processed = process_enquiry(self.shop, record.id)
+
+        snap = _enquiry_snapshot(processed)
+        self.latest_enquiry = snap
+        for item in processed.items:
+            if item.product:
+                self._remember_product(
+                    _product_snapshot(
+                        item.product,
+                        confidence=float(item.confidence) if item.confidence is not None else None,
+                        method=item.method,
+                        reason=item.reason,
+                    )
+                )
+        return snap
+
     def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
             result = self._dispatch(name, args or {})
@@ -449,32 +545,7 @@ class AgentToolbox:
             }
 
         if name == 'create_enquiry_and_match':
-            message = str(args.get('message') or '').strip()
-            customer_id = args.get('customer_id')
-            customer_name = str(args.get('customer_name') or '').strip() or None
-            contact = str(args.get('contact') or '').strip() or None
-            if not customer_id and not customer_name:
-                customer_name = 'Walk-in Customer'
-            if customer_id:
-                payload = EnquiryCreate(customer_id=int(customer_id), message=message)
-            else:
-                payload = EnquiryCreate(customer_name=customer_name, contact=contact, message=message)
-            record = create_enquiry(self.shop, payload)
-            self.shop.db.flush()
-            processed = process_enquiry(self.shop, record.id)
-            snap = _enquiry_snapshot(processed)
-            self.latest_enquiry = snap
-            for item in processed.items:
-                if item.product:
-                    self._remember_product(
-                        _product_snapshot(
-                            item.product,
-                            confidence=float(item.confidence) if item.confidence is not None else None,
-                            method=item.method,
-                            reason=item.reason,
-                        )
-                    )
-            return snap
+            return self._run_create_enquiry_and_match(args)
 
         if name == 'draft_quotation_from_enquiry':
             enquiry_id = int(args['enquiry_id'])
@@ -573,8 +644,11 @@ def _system_instruction(shop: Shop, language_code: str) -> str:
         '3. If a request is ambiguous (multiple variants like PVC vs CPVC pipes) or missing a quantity, '
         'present the matching options from `search_catalogue` and ask the customer to clarify.\n'
         '4. When the customer wants to place/log an enquiry or get a formal quotation and products/quantities '
-        'are clear, call `create_enquiry_and_match`, and if `state == "MATCHED"`, you may call '
-        '`draft_quotation_from_enquiry` to generate a draft quotation (PENDING_APPROVAL for owner approval).\n'
+        'are clear, first verify product IDs with `search_catalogue`, then call `create_enquiry_and_match` '
+        'passing confirmed `items` ([{product_id, quantity}]) whenever exact product IDs and quantities are known. '
+        'Never create duplicate enquiries; pass `enquiry_id` to update an existing enquiry, and once '
+        '`state == "MATCHED"`, call `draft_quotation_from_enquiry` to generate a draft quotation '
+        '(PENDING_APPROVAL for owner approval).\n'
         '5. Remind the customer if an item has insufficient stock or if a draft quotation requires owner approval.'
     )
 

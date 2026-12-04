@@ -798,7 +798,7 @@ export interface components {
              * Analysis Provider
              * @enum {string}
              */
-            analysis_provider: "openai" | "ollama" | "mock" | "unavailable";
+            analysis_provider: "gemini" | "openai" | "ollama" | "mock" | "unavailable";
         };
         /** CandidateView */
         CandidateView: {

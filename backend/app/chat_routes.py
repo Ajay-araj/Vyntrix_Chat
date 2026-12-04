@@ -3,12 +3,13 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, Path, Query, Response, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.dependencies import CurrentShop
-from app.models import Conversation, ConversationMessage
-from app.schemas import ConversationCreate, Input, Label
+from app.models import Conversation, ConversationMessage, Enquiry, Quotation
+from app.schemas import ConversationCreate, EnquiryView, Input, Label, QuoteView, RagCitation
 from app.services.agent import run_agent_chat
-from app.services.common import DomainError
+from app.services.common import DomainError, Shop
 from app.services.conversations import (
     append_turn, archive_conversation, create_conversation, get_conversation, list_conversations,
 )
@@ -43,13 +44,37 @@ class InventoryBlock(BaseModel):
     items: list[InventoryItem]
 
 
+class EnquirySummaryBlock(BaseModel):
+    type: Literal['enquiry_summary'] = 'enquiry_summary'
+    enquiry: dict
+
+
+class QuotationPreviewBlock(BaseModel):
+    type: Literal['quotation_preview'] = 'quotation_preview'
+    quotation: dict
+
+
+class ApprovalRequestBlock(BaseModel):
+    type: Literal['approval_request'] = 'approval_request'
+    quotation_id: int
+    quote_number: str
+    message: str
+
+
+ChatStructuredBlock = Annotated[
+    InventoryBlock | EnquirySummaryBlock | QuotationPreviewBlock | ApprovalRequestBlock,
+    Field(discriminator='type'),
+]
+
+
 class ChatMessage(BaseModel):
     id: str
     role: Literal['user', 'assistant']
     content: str
     created_at: datetime
     language: str
-    structured: list[InventoryBlock] = Field(default_factory=list)
+    citations: list[RagCitation] = Field(default_factory=list)
+    structured: list[ChatStructuredBlock] = Field(default_factory=list)
 
 
 class ChatThread(BaseModel):
@@ -81,25 +106,50 @@ class Synthesis(BaseModel):
     audio_url: str
 
 
-def message_view(record: ConversationMessage) -> ChatMessage:
+def message_view(record: ConversationMessage, shop: Shop | None = None) -> ChatMessage:
+    structured: list[ChatStructuredBlock] = []
     items = [
         InventoryItem(
             name=product['name'], sku=product['sku'], available=product['available'],
             reserved=product['reserved'], status='Available' if product['available'] > 0 else 'Out of stock',
         )
-        for product in record.matched_products
+        for product in (record.matched_products or [])
     ]
+    if items:
+        structured.append(InventoryBlock(items=items))
+
+    if shop is not None and record.enquiry_id:
+        enquiry = shop.db.scalar(
+            select(Enquiry).where(Enquiry.id == record.enquiry_id, Enquiry.business_id == shop.business_id)
+        )
+        if enquiry is not None:
+            structured.append(EnquirySummaryBlock(enquiry=EnquiryView.model_validate(enquiry).model_dump(mode='json')))
+
+    if shop is not None and record.quotation_id:
+        quote = shop.db.scalar(
+            select(Quotation).where(Quotation.id == record.quotation_id, Quotation.business_id == shop.business_id)
+        )
+        if quote is not None:
+            structured.append(QuotationPreviewBlock(quotation=QuoteView.model_validate(quote).model_dump(mode='json')))
+            if quote.status == 'PENDING_APPROVAL':
+                structured.append(ApprovalRequestBlock(
+                    quotation_id=quote.id,
+                    quote_number=quote.number,
+                    message='Draft quotation is awaiting owner approval before stock reservation.',
+                ))
+
+    citations = [RagCitation.model_validate(cite) for cite in (record.citations or [])]
     return ChatMessage(
         id=str(record.id), role=record.role, content=record.content, created_at=record.created_at,
-        language=record.language_code, structured=[InventoryBlock(items=items)] if items else [],
+        language=record.language_code, citations=citations, structured=structured,
     )
 
 
-def thread_view(record: Conversation, *, include_messages: bool = False) -> ChatThread:
+def thread_view(record: Conversation, *, shop: Shop | None = None, include_messages: bool = False) -> ChatThread:
     return ChatThread(
         id=str(record.id), title=record.title, updated_at=record.updated_at,
         language=record.preferred_language,
-        messages=[message_view(message) for message in record.messages] if include_messages else [],
+        messages=[message_view(message, shop) for message in record.messages] if include_messages else [],
     )
 
 
@@ -124,7 +174,7 @@ def new_thread(shop: CurrentShop, payload: ThreadCreate):
 
 @router.get('/chat/threads/{thread_id}', response_model=ChatThread)
 def thread_detail(thread_id: ThreadId, shop: CurrentShop):
-    return thread_view(get_conversation(shop, thread_id), include_messages=True)
+    return thread_view(get_conversation(shop, thread_id), shop=shop, include_messages=True)
 
 
 @router.delete('/chat/threads/{thread_id}', status_code=204)
@@ -151,8 +201,8 @@ def send_message(shop: CurrentShop, payload: ThreadSend):
         language_code=result['language_code'], result=result,
     )
     response = SendResponse(
-        thread_id=str(conversation.id), message=message_view(user_message),
-        assistant_message=message_view(assistant_message),
+        thread_id=str(conversation.id), message=message_view(user_message, shop),
+        assistant_message=message_view(assistant_message, shop),
     )
     shop.db.commit()
     return response

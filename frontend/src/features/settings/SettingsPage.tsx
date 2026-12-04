@@ -1,19 +1,23 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Cpu, Mic, Sparkles, Store, UsersRound } from 'lucide-react'
+import { BookOpen, Cpu, Mic, RefreshCw, Sparkles, Store, Trash2, Upload, UsersRound } from 'lucide-react'
 import type { Business } from '../../api/client'
+import { knowledgeApi } from '../../api/knowledge.api'
+import type { KnowledgeCategory } from '../../api/knowledge.api'
 import { productsApi } from '../../api/products.api'
 import { settingsApi } from '../../api/settings.api'
 import { useToast } from '../../hooks/useToast'
-import { Badge } from '../../components/ui/Badge'
+import { Badge, StatusPill } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
-import { Field, Input } from '../../components/ui/Input'
+import { Field, Input, Select } from '../../components/ui/Input'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { EmptyState, ErrorNotice, LoadingState } from '../../components/ui/States'
+import { formatDateTime } from '../../lib/format'
 
 const providerLabels: Record<Business['analysis_provider'], string> = {
+  gemini: 'Gemini AI',
   mock: 'Development mock',
   openai: 'OpenAI structured extraction',
   ollama: 'Local Ollama model',
@@ -45,6 +49,7 @@ export function SettingsPage({
         <div className="grid gap-6">
           <BusinessProfileCard business={business} owner={owner} reload={reload} />
           <IntegrationStatusCard business={business} />
+          <KnowledgeBaseCard owner={owner} />
           {owner && <CatalogueIndexCard />}
           {owner && !business.is_demo && <StaffAccountsCard />}
         </div>
@@ -251,6 +256,199 @@ function IntegrationStatusCard({ business }: { business: Business }) {
   )
 }
 
+const KNOWLEDGE_CATEGORIES: Array<{ value: KnowledgeCategory; label: string }> = [
+  { value: 'policy', label: 'Policy' },
+  { value: 'manual', label: 'Manual' },
+  { value: 'catalogue_spec', label: 'Catalogue spec' },
+  { value: 'faq', label: 'FAQ' },
+  { value: 'general', label: 'General' },
+]
+
+function KnowledgeBaseCard({ owner }: { owner: boolean }) {
+  const queryClient = useQueryClient()
+  const { push } = useToast()
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [title, setTitle] = useState('')
+  const [category, setCategory] = useState<KnowledgeCategory>('policy')
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [busyDocId, setBusyDocId] = useState<number | null>(null)
+  const [actionError, setActionError] = useState<unknown>()
+
+  const docsQuery = useQuery({
+    queryKey: ['knowledge-documents'],
+    queryFn: ({ signal }) => knowledgeApi.listDocuments('', signal),
+  })
+
+  async function handleUpload(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!selectedFile || uploading) return
+    setUploading(true)
+    setActionError(undefined)
+    try {
+      const doc = await knowledgeApi.uploadDocument({
+        file: selectedFile,
+        title: title.trim() || selectedFile.name,
+        category,
+      })
+      setTitle('')
+      setSelectedFile(null)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      await queryClient.invalidateQueries({ queryKey: ['knowledge-documents'] })
+      push({ variant: 'success', title: `Indexed "${doc.title}" (${doc.chunk_count} chunks)` })
+    } catch (err) {
+      setActionError(err)
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function handleReindex(docId: number) {
+    setBusyDocId(docId)
+    setActionError(undefined)
+    try {
+      const doc = await knowledgeApi.reindexDocument(docId)
+      await queryClient.invalidateQueries({ queryKey: ['knowledge-documents'] })
+      push({ variant: 'success', title: `Re-indexed "${doc.title}"` })
+    } catch (err) {
+      setActionError(err)
+    } finally {
+      setBusyDocId(null)
+    }
+  }
+
+  async function handleDelete(docId: number, docTitle: string) {
+    setBusyDocId(docId)
+    setActionError(undefined)
+    try {
+      await knowledgeApi.deleteDocument(docId)
+      await queryClient.invalidateQueries({ queryKey: ['knowledge-documents'] })
+      push({ variant: 'info', title: `Removed "${docTitle}"` })
+    } catch (err) {
+      setActionError(err)
+    } finally {
+      setBusyDocId(null)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader
+        title="Business Knowledge Base (RAG)"
+        description="Upload shop policies, delivery terms, product manuals, and FAQs (PDF, TXT, MD, CSV up to 10 MB) for grounded AI citations."
+        icon={<BookOpen className="h-4 w-4" />}
+      />
+      <CardBody className="space-y-5">
+        {owner && (
+          <form onSubmit={handleUpload} className="grid gap-4 rounded-xl border border-white/10 bg-[#000000] p-4">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <Field label="Document title" hint="Optional">
+                <Input
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  maxLength={160}
+                  placeholder="e.g. Delivery & Bulk Pricing Policy"
+                />
+              </Field>
+              <Field label="Category">
+                <Select value={category} onChange={(e) => setCategory(e.target.value as KnowledgeCategory)}>
+                  {KNOWLEDGE_CATEGORIES.map((item) => (
+                    <option key={item.value} value={item.value} className="bg-[#000000]">
+                      {item.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Document file" hint="PDF, TXT, MD, CSV">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.txt,.md,.csv"
+                  required
+                  onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                  className="block w-full rounded-xl border border-[#202020] bg-[#050505] px-3 py-2 text-xs text-[#F2F2ED] file:mr-3 file:rounded-lg file:border-0 file:bg-[#202020] file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-[#F2F2ED] hover:file:bg-[#303030]"
+                />
+              </Field>
+            </div>
+            <div className="flex justify-end">
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                loading={uploading}
+                disabled={!selectedFile}
+                icon={<Upload className="h-3.5 w-3.5" />}
+              >
+                Upload & index document
+              </Button>
+            </div>
+          </form>
+        )}
+
+        <ErrorNotice error={docsQuery.error ?? actionError} retry={() => docsQuery.refetch()} />
+        {docsQuery.isLoading && !docsQuery.data && <LoadingState text="Loading knowledge documents…" />}
+
+        {docsQuery.data && docsQuery.data.length === 0 && (
+          <EmptyState
+            title="No knowledge documents uploaded"
+            description="Upload business policies, warranty terms, or manuals so the AI assistant can cite verified shop rules."
+          />
+        )}
+
+        {docsQuery.data && docsQuery.data.length > 0 && (
+          <ul className="divide-y divide-white/6 rounded-xl border border-white/8 bg-[#000000] px-4">
+            {docsQuery.data.map((doc) => (
+              <li key={doc.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="truncate font-medium text-[#F2F2ED]">{doc.title}</p>
+                    <Badge tone="neutral">{doc.category}</Badge>
+                    <StatusPill value={doc.status} />
+                  </div>
+                  <p className="mt-1 text-xs text-[#898989]">
+                    {doc.filename} · {doc.chunk_count} chunk(s) · {(doc.file_size / 1024).toFixed(1)} KB · Updated{' '}
+                    {formatDateTime(doc.updated_at)}
+                  </p>
+                  {doc.error_message && <p className="mt-1 text-xs text-[#F2F2ED]/80">{doc.error_message}</p>}
+                </div>
+
+                {owner && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={busyDocId === doc.id}
+                      icon={<RefreshCw className="h-3.5 w-3.5" />}
+                      onClick={() => void handleReindex(doc.id)}
+                    >
+                      Re-index
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={busyDocId === doc.id}
+                      icon={<Trash2 className="h-3.5 w-3.5" />}
+                      onClick={() => void handleDelete(doc.id, doc.title)}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {!owner && (
+          <p className="text-xs text-[#898989]">
+            Staff can search and cite uploaded documents in AI Studio; only the business owner can upload or remove documents.
+          </p>
+        )}
+      </CardBody>
+    </Card>
+  )
+}
+
 function CatalogueIndexCard() {
   const queryClient = useQueryClient()
   const { push } = useToast()
@@ -266,9 +464,17 @@ function CatalogueIndexCard() {
     setBusy(true)
     setError(undefined)
     try {
-      const res = await productsApi.rebuildEmbeddings()
+      let res = await productsApi.rebuildEmbeddings()
+      for (let step = 0; step < 25 && res.indexed < res.active_products; step += 1) {
+        const next = await productsApi.rebuildEmbeddings()
+        if (next.indexed <= res.indexed) {
+          res = next
+          break
+        }
+        res = next
+      }
       await queryClient.invalidateQueries({ queryKey: ['product-embeddings'] })
-      push({ variant: 'success', title: `${res.indexed} products indexed` })
+      push({ variant: 'success', title: `${res.indexed} of ${res.active_products} products indexed` })
     } catch (err) {
       setError(err)
     } finally {
