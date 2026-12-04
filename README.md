@@ -6,7 +6,7 @@ VYNTRIX CHAT is a business operations workspace for small and medium-sized busin
 
 ## Run locally
 
-Use Python 3.11 or later, Node.js 20.19+ or 22.12+, npm, and PostgreSQL 16. The database can run through Docker Compose, a native PostgreSQL installation, or a Supabase PostgreSQL connection. Run the commands below from the project root in PowerShell.
+Use Python 3.14, Node.js 24, npm, and PostgreSQL 16 to match the deployment runtimes. The database can run through Docker Compose, a native PostgreSQL installation, or a Supabase PostgreSQL connection. Run the commands below from the project root in PowerShell.
 
 ```powershell
 if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
@@ -40,7 +40,7 @@ npm.cmd run dev
 
 Use **Create a workspace** to register and sign in as an owner. Owners configure business details, manage inventory and staff, and approve quotations. Staff can work with customers, enquiries, draft quotations, and follow-ups. Set `VYNTRIX_DEMO_LOGIN=true` to make the separate fictional workspace available from the local landing page.
 
-The app uses revocable JWT sessions in HttpOnly cookies. For a shared deployment, run with `VYNTRIX_ENVIRONMENT=production`, serve the same origin over HTTPS, and configure exact `VYNTRIX_ALLOWED_ORIGINS` if the UI is hosted separately. Public account registration is intended for the prototype. Email verification, password recovery, and login rate limiting are deployment gaps.
+The app uses revocable JWT sessions in HttpOnly cookies. See the [deployment guide](docs/deployment.md) for hosting the frontend and API over HTTPS.
 
 The fictional shop, catalogue, and enquiry examples live under `database/demo/`. The seed command runs only in demo, development, or test. Catalogue search, quotations, inventory, activity, and metrics read the resulting PostgreSQL records.
 

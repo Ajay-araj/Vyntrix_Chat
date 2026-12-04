@@ -9,9 +9,9 @@ from app.services import agent, sarvam
 from app.services.common import DomainError
 
 
-def test_sarvam_supported_languages_prioritize_five_indian_languages():
+def test_sarvam_supported_languages_include_telugu_and_marathi():
     codes = [item['code'] for item in sarvam.supported_languages()]
-    assert codes == ['en-IN', 'kn-IN', 'ml-IN', 'hi-IN', 'ta-IN']
+    assert codes == ['en-IN', 'kn-IN', 'ml-IN', 'hi-IN', 'ta-IN', 'te-IN', 'mr-IN']
 
 
 def test_sarvam_stt_contract_and_auto_detect(monkeypatch):
@@ -21,8 +21,7 @@ def test_sarvam_stt_contract_and_auto_detect(monkeypatch):
     def transport(url, *, headers, files, data, timeout):
         assert url == 'https://api.sarvam.ai/speech-to-text'
         assert headers == {'api-subscription-key': 'test-sarvam-key'}
-        assert files['file'][0] == 'voice.webm'
-        assert files['file'][1] == b'RIFF-audio'
+        assert files['file'] == ('voice.webm', b'webm-audio', 'audio/webm')
         assert data == {'model': 'saaras:v4', 'language_code': 'kn-IN', 'mode': 'transcribe'}
         assert timeout is not None
         return httpx.Response(200, request=httpx.Request('POST', url), json={
@@ -33,7 +32,9 @@ def test_sarvam_stt_contract_and_auto_detect(monkeypatch):
         })
 
     monkeypatch.setattr(sarvam.httpx, 'post', transport)
-    result = sarvam.speech_to_text(b'RIFF-audio', filename='voice.webm', language_code='kn-IN')
+    result = sarvam.speech_to_text(
+        b'webm-audio', filename='voice.webm', content_type='audio/webm;codecs=opus', language_code='kn-IN',
+    )
     assert result['transcript'] == 'ನನಗೆ 10 ಸಿಮೆಂಟ್ ಬ್ಯಾಗ್ ಬೇಕು'
     assert result['language_code'] == 'kn-IN'
     assert result['model'] == 'saaras:v4'
@@ -211,7 +212,9 @@ def test_voice_and_chat_fastapi_routes_without_db(monkeypatch):
         with TestClient(app) as client:
             langs = client.get('/api/v1/voice/languages')
             assert langs.status_code == 200
-            assert [row['code'] for row in langs.json()['languages']] == ['en-IN', 'kn-IN', 'ml-IN', 'hi-IN', 'ta-IN']
+            assert [row['code'] for row in langs.json()['languages']] == [
+                'en-IN', 'kn-IN', 'ml-IN', 'hi-IN', 'ta-IN', 'te-IN', 'mr-IN',
+            ]
 
             stt = client.post(
                 '/api/v1/voice/stt',

@@ -20,6 +20,7 @@ Label = Annotated[str, StringConstraints(min_length=1, max_length=160)]
 RecordId = Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]
 PersonName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Password = Annotated[str, StringConstraints(min_length=12, max_length=128)]
+Phone = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 
 
 class BusinessProfileInput(Input):
@@ -54,12 +55,22 @@ class Registration(StaffCreate):
     currency: Annotated[str, StringConstraints(pattern=r'^[A-Z]{3}$')]
 
 
+class CustomerRegistration(StaffCreate):
+    phone: Phone | None = None
+
+
+class ProfileUpdate(Input):
+    name: PersonName
+    phone: Phone | None = None
+
+
 class AccountView(View):
     id: int
     name: str
     email: EmailStr | None
-    role: Literal['owner', 'staff']
-    business_id: int
+    role: Literal['owner', 'staff', 'customer']
+    business_id: int | None
+    phone: str | None = None
     active: bool = True
 
 

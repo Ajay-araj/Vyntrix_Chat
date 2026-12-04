@@ -1,20 +1,27 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from app.models import Conversation, ConversationMessage
-from app.services.common import DomainError, Shop
+from app.services.common import DomainError, Shop, now
 from app.services.customers import get_customer
 from app.services.sarvam import normalize_bcp47
 
 
 def list_conversations(shop: Shop, *, limit: int = 50, offset: int = 0) -> tuple[list[Conversation], int]:
+    scope = (
+        Conversation.business_id == shop.business_id,
+        Conversation.user_id == shop.actor.id,
+        Conversation.status == 'ACTIVE',
+    )
     stmt = (
         select(Conversation)
-        .where(Conversation.business_id == shop.business_id, Conversation.status == 'ACTIVE')
+        .where(*scope)
         .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+        .limit(limit)
+        .offset(offset)
     )
-    rows = list(shop.db.scalars(stmt))
-    return rows[offset: offset + limit], len(rows)
+    total = shop.db.scalar(select(func.count()).select_from(Conversation).where(*scope))
+    return list(shop.db.scalars(stmt)), total
 
 
 def create_conversation(
@@ -44,6 +51,7 @@ def get_conversation(shop: Shop, conversation_id: int, *, include_messages: bool
     stmt = select(Conversation).where(
         Conversation.id == conversation_id,
         Conversation.business_id == shop.business_id,
+        Conversation.user_id == shop.actor.id,
         Conversation.status == 'ACTIVE',
     )
     if include_messages:
@@ -69,37 +77,36 @@ def append_turn(
     raw_transcript: str | None,
     language_code: str,
     result: dict,
-) -> None:
+) -> tuple[ConversationMessage, ConversationMessage]:
     if conv.title == 'New conversation' and user_text.strip():
         snippet = ' '.join(user_text.strip().split())
         conv.title = snippet[:80] + ('…' if len(snippet) > 80 else '')
     conv.preferred_language = language_code
-    shop.db.add(
-        ConversationMessage(
-            business_id=shop.business_id,
-            conversation_id=conv.id,
-            role='user',
-            content=user_text,
-            raw_transcript=raw_transcript,
-            language_code=language_code,
-        )
+    conv.updated_at = now()
+    user_message = ConversationMessage(
+        business_id=shop.business_id,
+        conversation_id=conv.id,
+        role='user',
+        content=user_text,
+        raw_transcript=raw_transcript,
+        language_code=language_code,
     )
     enquiry = result.get('enquiry')
     quotation = result.get('quotation')
-    shop.db.add(
-        ConversationMessage(
-            business_id=shop.business_id,
-            conversation_id=conv.id,
-            role='assistant',
-            content=result['reply'],
-            language_code=result['language_code'],
-            intent=result.get('intent'),
-            provider=result.get('provider'),
-            tool_calls=result.get('tool_calls') or [],
-            citations=result.get('citations') or [],
-            matched_products=result.get('matched_products') or [],
-            enquiry_id=enquiry['id'] if isinstance(enquiry, dict) else None,
-            quotation_id=quotation['id'] if isinstance(quotation, dict) else None,
-        )
+    assistant_message = ConversationMessage(
+        business_id=shop.business_id,
+        conversation_id=conv.id,
+        role='assistant',
+        content=result['reply'],
+        language_code=result['language_code'],
+        intent=result.get('intent'),
+        provider=result.get('provider'),
+        tool_calls=result.get('tool_calls') or [],
+        citations=result.get('citations') or [],
+        matched_products=result.get('matched_products') or [],
+        enquiry_id=enquiry['id'] if isinstance(enquiry, dict) else None,
+        quotation_id=quotation['id'] if isinstance(quotation, dict) else None,
     )
+    shop.db.add_all([user_message, assistant_message])
     shop.db.flush()
+    return user_message, assistant_message

@@ -1,0 +1,22 @@
+:root {
+  color-scheme: dark;
+
+  /* Exact Pure Jet Black & Distressed Off-White Palette */
+  --jet-black: #000000;
+  --deep-black: #050505;
+  --dark-charcoal: #111111;
+  --graphite: #202020;
+  --off-white: #F2F2ED;
+  --muted-grey: #898989;
+  --soft-grey: #B8B8B0;
+  --subtle-border: #202020;
+
+  /* Typography */
+  --font-serif-italic: 'Instrument Serif', 'Playfair Display', 'Cormorant Garamond', Georgia, serif;
+  --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Manrope', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Cinematic Shadows */
+  --shadow-editorial: 0 24px 56px -24px rgba(0, 0, 0, 0.95), inset 0 1px 0 rgba(242, 242, 237, 0.05);
+}

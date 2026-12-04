@@ -14,9 +14,14 @@ from app.services.quotations import get_quote
 INK = colors.HexColor('#1C2926')
 GREEN = colors.HexColor('#155849')
 LINE = colors.HexColor('#DAE3DC')
+PREVIEW_INK = colors.HexColor('#8A3924')
+PREVIEW_LABELS = {
+    'PENDING_APPROVAL': 'DRAFT - PENDING APPROVAL',
+    'REJECTED': 'REJECTED - FOR REFERENCE',
+}
 
 
-def render_pdf(quote, business):
+def render_pdf(quote, business, *, preview_label=None):
     output = BytesIO()
     doc = SimpleDocTemplate(output, pagesize=A4, leftMargin=38, rightMargin=38,
                             topMargin=42, bottomMargin=42, title=f'{quote.number} | VYNTRIX CHAT')
@@ -60,10 +65,23 @@ def render_pdf(quote, business):
                     ['Discount', f'{code} {quote.discount:,.2f}'],
                     ['Tax', f'{code} {quote.tax:,.2f}']], colWidths=[82, 120], hAlign='RIGHT')
     totals.setStyle(TableStyle([('ALIGN', (1, 0), (1, -1), 'RIGHT')]))
-    footer = 'Approved quotation · Fictional demo business' if business.is_demo else 'Approved quotation'
+    footer = preview_label or 'Approved quotation'
+    if business.is_demo:
+        footer += ' · Fictional demo business'
     content.extend([totals, Spacer(1, 6), Paragraph(f'Grand total {code} {quote.total:,.2f}', styles['Total']),
                     Spacer(1, 22), Paragraph(footer, styles['Italic'])])
-    doc.build(content)
+
+    def draw_preview_label(canvas, document):
+        canvas.saveState()
+        canvas.setFont('Helvetica-Bold', 10)
+        canvas.setFillColor(PREVIEW_INK)
+        canvas.drawString(document.leftMargin + 6, document.pagesize[1] - 26, preview_label)
+        canvas.restoreState()
+
+    if preview_label:
+        doc.build(content, onFirstPage=draw_preview_label, onLaterPages=draw_preview_label)
+    else:
+        doc.build(content)
     return output.getvalue()
 
 

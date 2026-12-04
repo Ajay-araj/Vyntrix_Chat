@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -10,10 +13,21 @@
     "types:api": "openapi-typescript http://127.0.0.1:8000/openapi.json -o src/api-schema.d.ts"
   },
   "dependencies": {
+    "@hookform/resolvers": "^7.0.10",
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
+    "@tanstack/react-query": "^5.108.4",
+    "@types/three": "^0.187.0",
+    "framer-motion": "^14.14.0",
+    "gsap": "^3.15.1",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "react-router-dom": "^7.6.0"
+    "react-hook-form": "^7.92.0",
+    "react-router-dom": "^7.6.0",
+    "recharts": "^3.11.3",
+    "three": "^0.187.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.10",

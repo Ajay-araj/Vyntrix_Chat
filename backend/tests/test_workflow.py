@@ -32,6 +32,35 @@ def approve(client, quote, key):
                        headers={'Idempotency-Key': key})
 
 
+def test_pending_and_rejected_pdf_copies_do_not_approve_quotation(client_db):
+    client, sessions = client_db
+    quote = draft(client, submit(client, 'I need 2 bags of cement.')['id'])
+    quote_url = f'{API}/quotations/{quote["id"]}'
+    pdf_url = quote_url + '/pdf'
+    assert client.get(pdf_url, params={'preview': 'draft', 'version': quote['version'] + 1}).json()['error']['code'] == 'stale_version'
+
+    draft_pdf = client.get(pdf_url, params={'preview': 'draft', 'version': quote['version']})
+    assert draft_pdf.status_code == 200
+    assert draft_pdf.headers['content-type'] == 'application/pdf'
+    assert draft_pdf.headers['content-disposition'].endswith('-draft.pdf"')
+    draft_text = PdfReader(BytesIO(draft_pdf.content)).pages[0].extract_text()
+    assert 'DRAFT - PENDING APPROVAL' in draft_text
+    assert quote['number'] in draft_text and 'Grand total' in draft_text
+    pending = client.get(quote_url).json()
+    assert pending['status'] == 'PENDING_APPROVAL' and pending['pdf_status'] == 'PENDING'
+
+    rejected = client.post(quote_url + '/reject', json={'version': quote['version']})
+    assert rejected.status_code == 200
+    assert client.get(pdf_url, params={'preview': 'draft'}).json()['error']['code'] == 'preview_unavailable'
+    rejected_pdf = client.get(pdf_url, params={'preview': 'rejected', 'version': quote['version']})
+    assert rejected_pdf.status_code == 200
+    assert rejected_pdf.headers['content-disposition'].endswith('-rejected.pdf"')
+    assert 'REJECTED - FOR REFERENCE' in PdfReader(BytesIO(rejected_pdf.content)).pages[0].extract_text()
+    assert client.get(pdf_url).status_code == 409
+    with sessions() as db:
+        assert db.scalar(select(StockReservation.id).where(StockReservation.quotation_id == quote['id'])) is None
+
+
 def test_complete_workflow_edit_pdf_followup_duplicate_and_release(client_db):
     client, sessions = client_db
     assert len(client.get(API + '/products').json()) >= 30

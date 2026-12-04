@@ -31,12 +31,14 @@ PRIORITIZED_LANGUAGES: tuple[LanguageProfile, ...] = (
     LanguageProfile('ml-IN', 'ml', 'Malayalam', 'മലയാളം', None, 'pooja'),
     LanguageProfile('hi-IN', 'hi', 'Hindi', 'हिन्दी', 'kavya_hi_conversational', 'shubh'),
     LanguageProfile('ta-IN', 'ta', 'Tamil', 'தமிழ்', 'aravind_ta_ads', 'ritu'),
+    LanguageProfile('te-IN', 'te', 'Telugu', 'తెలుగు', 'kavitha_te_conversation', 'shubh'),
+    LanguageProfile('mr-IN', 'mr', 'Marathi', 'मराठी', 'ishita_mr_conversational', 'ishita'),
 )
 
 LANGUAGE_BY_CODE = {item.code: item for item in PRIORITIZED_LANGUAGES}
 LANGUAGE_BY_SHORT = {item.short_code: item for item in PRIORITIZED_LANGUAGES}
 
-EXTRA_TTS_CODES = {'bn-IN', 'te-IN', 'mr-IN', 'gu-IN', 'pa-IN', 'od-IN'}
+EXTRA_TTS_CODES = {'bn-IN', 'gu-IN', 'pa-IN', 'od-IN'}
 EXTRA_STT_CODES = EXTRA_TTS_CODES | {
     'as-IN', 'ur-IN', 'ne-IN', 'kok-IN', 'ks-IN', 'sd-IN',
     'sa-IN', 'sat-IN', 'mni-IN', 'brx-IN', 'mai-IN', 'doi-IN',
@@ -59,6 +61,9 @@ def normalize_bcp47(language: str | None, *, allow_unknown: bool = False) -> str
     lowered = raw.lower()
     if lowered in LANGUAGE_BY_SHORT:
         return LANGUAGE_BY_SHORT[lowered].code
+    region_code = f'{lowered}-IN'
+    if region_code in EXTRA_STT_CODES:
+        return region_code
     for item in PRIORITIZED_LANGUAGES:
         if lowered == item.name.lower():
             return item.code
@@ -88,8 +93,7 @@ def short_language_code(language: str | None) -> str:
 def supported_languages() -> list[dict]:
     items = []
     for entry in PRIORITIZED_LANGUAGES:
-        tts_model = 'bulbul:v4-flash' if entry.v4_speaker and sarvam_tts_model() == 'bulbul:v4-flash' else 'bulbul:v3'
-        speaker = entry.v4_speaker if tts_model == 'bulbul:v4-flash' else entry.v3_speaker
+        tts_model, speaker = resolve_tts_config(entry.code)
         items.append({
             'code': entry.code,
             'short_code': entry.short_code,
@@ -135,9 +139,11 @@ def resolve_tts_config(language_code: str, speaker: str | None = None) -> tuple[
     profile = LANGUAGE_BY_CODE.get(code)
     chosen_speaker = (speaker or '').strip() or None
 
-    # Bulbul v4-flash does not provide dedicated Malayalam/Odia personas; route those to bulbul:v3.
+    # Use a v3 voice when the selected language has no configured v4 persona.
     if configured_model == 'bulbul:v4-flash' and (
-        code in {'ml-IN', 'od-IN'} or (chosen_speaker and chosen_speaker in V3_SPEAKERS)
+        code in {'ml-IN', 'od-IN'}
+        or chosen_speaker in V3_SPEAKERS
+        or (not chosen_speaker and (not profile or not profile.v4_speaker))
     ):
         model = 'bulbul:v3'
     elif configured_model in {'bulbul:v3', 'bulbul:v4-flash'}:
@@ -147,7 +153,7 @@ def resolve_tts_config(language_code: str, speaker: str | None = None) -> tuple[
 
     if model == 'bulbul:v4-flash':
         if not chosen_speaker:
-            chosen_speaker = (profile.v4_speaker if profile else None) or 'simran_en_customer'
+            chosen_speaker = profile.v4_speaker
     else:
         if not chosen_speaker:
             chosen_speaker = profile.v3_speaker if profile else 'shubh'
@@ -172,11 +178,13 @@ def speech_to_text(
     bcp47 = normalize_bcp47(language_code, allow_unknown=True)
     model = sarvam_stt_model()
     headers = _sarvam_headers()
+    # MediaRecorder can include a codecs parameter; Sarvam matches the base MIME type.
+    media_type = content_type.partition(';')[0].strip().lower() or 'application/octet-stream'
     try:
         response = httpx.post(
             f'{SARVAM_BASE_URL}/speech-to-text',
             headers=headers,
-            files={'file': (filename or 'recording.webm', audio_bytes, content_type or 'audio/webm')},
+            files={'file': (filename or 'recording.webm', audio_bytes, media_type)},
             data={'model': model, 'language_code': bcp47, 'mode': mode},
             timeout=httpx.Timeout(30.0, connect=6.0),
         )

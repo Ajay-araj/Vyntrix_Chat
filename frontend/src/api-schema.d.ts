@@ -678,9 +678,13 @@ export interface components {
              * Role
              * @enum {string}
              */
-            role: "owner" | "staff";
+            role: "owner" | "staff" | "customer";
             /** Business Id */
-            business_id: number;
+            business_id: number | null;
+            /** Phone */
+            phone?: string | null;
+            /** Active */
+            active?: boolean;
         };
         /** AliasInput */
         AliasInput: {

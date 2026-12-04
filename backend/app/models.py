@@ -57,15 +57,21 @@ class User(Base, Created):
     __tablename__ = 'users'
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    business_id: Mapped[int] = mapped_column(ForeignKey('businesses.id'), index=True)
+    business_id: Mapped[int | None] = mapped_column(ForeignKey('businesses.id'), index=True)
     name: Mapped[str] = mapped_column(String(120))
     role: Mapped[str] = mapped_column(String(20))
     email: Mapped[str | None] = mapped_column(String(254), unique=True)
+    phone: Mapped[str | None] = mapped_column(String(40))
     password_hash: Mapped[str | None] = mapped_column(String(255))
     active: Mapped[bool] = mapped_column(Boolean, server_default=text('true'))
-    business: Mapped[Business] = relationship()
+    business: Mapped[Business | None] = relationship()
     __table_args__ = (
-        CheckConstraint("role IN ('owner', 'staff')", name='role_values'),
+        CheckConstraint("role IN ('owner', 'staff', 'customer')", name='role_values'),
+        CheckConstraint(
+            "(role = 'customer' AND business_id IS NULL AND email IS NOT NULL) OR "
+            "(role IN ('owner', 'staff') AND business_id IS NOT NULL)",
+            name='account_scope',
+        ),
         CheckConstraint('(email IS NULL) = (password_hash IS NULL)', name='credentials_pair'),
         Index('uq_users_owner_per_business', 'business_id', unique=True, postgresql_where=text("role = 'owner'")),
     )

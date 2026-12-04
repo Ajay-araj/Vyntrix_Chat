@@ -1,9 +1,10 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, Header, Query, Response, UploadFile
 from sqlalchemy import select, text
 
 from app.account_routes import router as account_router
+from app.chat_routes import router as chat_router
 from app.config import voice_provider
 from app.dependencies import CurrentShop, Database, OwnerShop
 from app.models import Enquiry, FollowUp, InventoryTransaction, Quotation
@@ -31,8 +32,8 @@ from app.services.embeddings import embedding_status, rebuild_embeddings
 from app.services.enquiries import add_manual_item, create_enquiry, get_enquiry, process_enquiry, remove_item, resolve_item
 from app.services.inventory import (add_product_alias, adjust_stock, deactivate_product, get_product, list_products,
                                     product_categories, remove_product_alias, save_product)
-from app.services.pdf import prepare_pdf
-from app.services.quotations import approve_quote, edit_quote, get_quote, make_quote, reject_quote
+from app.services.pdf import PREVIEW_LABELS, prepare_pdf, render_pdf
+from app.services.quotations import approve_quote, edit_quote, get_quote, make_quote, reject_quote, verify_version
 from app.services.rag import (
     delete_document as delete_rag_document,
     get_document as get_rag_document,
@@ -45,6 +46,7 @@ from app.services.reporting import (audit_actions, create_follow_up, dashboard, 
                                     list_audit, update_follow_up)
 from app.services.retrieval import match_catalogue
 from app.services.sarvam import (
+    MAX_AUDIO_BYTES,
     identify_language as sarvam_identify_language,
     speech_to_text as sarvam_speech_to_text,
     supported_languages,
@@ -59,6 +61,7 @@ router = APIRouter(prefix='/api/v1', responses={
     429: {'model': ErrorView}, 503: {'model': ErrorView},
 })
 router.include_router(account_router)
+router.include_router(chat_router)
 
 
 def paginate_rows(rows: list, response: Response, limit: int, offset: int) -> list:
@@ -315,13 +318,32 @@ def reject(quote_id: int, payload: QuoteDecision, shop: OwnerShop):
 
 @router.get('/quotations/{quote_id}/pdf', tags=['Quotations'], response_class=Response,
             responses={200: {'content': {'application/pdf': {}}}})
-def pdf(quote_id: int, shop: CurrentShop):
-    record = prepare_pdf(shop, quote_id)
-    shop.db.commit()
-    if not record.pdf:
-        raise DomainError(503, 'pdf_unavailable', 'PDF rendering failed. Try downloading again.')
-    return Response(record.pdf, media_type='application/pdf',
-                    headers={'Content-Disposition': f'attachment; filename="{record.number}-r{record.version}.pdf"',
+def pdf(quote_id: int, shop: CurrentShop, preview: Literal['draft', 'rejected'] | None = None,
+        version: Annotated[int | None, Query(ge=1)] = None):
+    if preview:
+        record = get_quote(shop, quote_id, lock=True)
+        if version is not None:
+            verify_version(record, version)
+        expected_status = 'PENDING_APPROVAL' if preview == 'draft' else 'REJECTED'
+        if record.status != expected_status:
+            raise DomainError(409, 'preview_unavailable', 'The quotation status changed. Refresh before downloading.')
+        try:
+            content = render_pdf(record, shop.business, preview_label=PREVIEW_LABELS[expected_status])
+        except Exception:
+            raise DomainError(503, 'pdf_unavailable', 'PDF rendering failed. Try downloading again.') from None
+        suffix = f'-{preview}'
+    else:
+        record = prepare_pdf(shop, quote_id, version=version)
+        if version is not None:
+            verify_version(record, version)
+        content = record.pdf
+        shop.db.commit()
+        if not content:
+            raise DomainError(503, 'pdf_unavailable', 'PDF rendering failed. Try downloading again.')
+        suffix = ''
+    filename = f'{record.number}-r{record.version}{suffix}.pdf'
+    return Response(content, media_type='application/pdf',
+                    headers={'Content-Disposition': f'attachment; filename="{filename}"',
                              'Cache-Control': 'no-store'})
 
 
@@ -377,7 +399,7 @@ def voice_stt(
     language_code: Annotated[str, Form()] = 'unknown',
     mode: Annotated[str, Form()] = 'transcribe',
 ):
-    audio_bytes = file.file.read()
+    audio_bytes = file.file.read(MAX_AUDIO_BYTES + 1)
     return sarvam_speech_to_text(
         audio_bytes,
         filename=file.filename or 'recording.webm',

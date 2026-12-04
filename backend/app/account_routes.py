@@ -6,7 +6,9 @@ from sqlalchemy import select
 from app.config import environment
 from app.dependencies import CurrentSession, Database, OwnerShop
 from app.models import Business, User
-from app.schemas import AccountView, LoginInput, Registration, StaffCreate, StaffUpdate
+from app.schemas import (
+    AccountView, CustomerRegistration, LoginInput, ProfileUpdate, Registration, StaffCreate, StaffUpdate,
+)
 from app.security import (
     authenticate_password,
     check_login_rate_limit,
@@ -39,12 +41,18 @@ def demo_available(request):
 
 @router.get('/auth/options')
 def options(request: Request) -> dict[str, bool]:
-    return {'demo_available': demo_available(request)}
+    return {'demo_available': demo_available(request), 'customer_registration_available': True}
 
 
 @router.post('/auth/register', response_model=AccountView, status_code=201)
 def register(payload: Registration, response: Response, db: Database):
     return start_session(db, response, register_business(db, payload))
+
+
+@router.post('/auth/register-customer', response_model=AccountView, status_code=201)
+def register_customer(payload: CustomerRegistration, response: Response, db: Database):
+    account = create_account(db, payload, None, role='customer', phone=payload.phone)
+    return start_session(db, response, account)
 
 
 @router.post('/auth/login', response_model=AccountView)
@@ -78,6 +86,16 @@ def demo_login(request: Request, response: Response, db: Database):
 @router.get('/auth/me', response_model=AccountView)
 def me(session: CurrentSession):
     return session.user
+
+
+@router.patch('/auth/profile', response_model=AccountView)
+def update_profile(payload: ProfileUpdate, session: CurrentSession, db: Database):
+    account = session.user
+    account.name = payload.name
+    if 'phone' in payload.model_fields_set:
+        account.phone = payload.phone
+    db.commit()
+    return account
 
 
 @router.post('/auth/logout', status_code=204)

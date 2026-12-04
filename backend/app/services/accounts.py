@@ -2,6 +2,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.config import analysis_provider, voice_provider
 from app.models import Business, User
@@ -10,14 +11,19 @@ from app.security import PASSWORDS, revoke_user_sessions
 from app.services.common import DomainError, Shop, audit, require_owner
 
 
-def create_account(db, payload, business, *, role):
+def create_account(db, payload, business, *, role, phone=None):
     email = str(payload.email).casefold()
     if db.scalar(select(User.id).where(User.email == email)) is not None:
         raise DomainError(409, 'email_unavailable', 'This email address is unavailable.')
-    account = User(business=business, name=payload.name, role=role, email=email,
+    account = User(business=business, name=payload.name, role=role, email=email, phone=phone,
                    password_hash=PASSWORDS.hash(payload.password))
     db.add(account)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as error:
+        if getattr(getattr(error.orig, 'diag', None), 'constraint_name', None) == 'uq_users_email':
+            raise DomainError(409, 'email_unavailable', 'This email address is unavailable.') from None
+        raise
     return account
 
 

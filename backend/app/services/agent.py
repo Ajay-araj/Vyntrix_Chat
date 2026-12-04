@@ -558,9 +558,10 @@ def _system_instruction(shop: Shop, language_code: str) -> str:
     return (
         f'You are VYNTRIX CHAT, the Agentic AI business operations assistant for {shop.business.name} '
         f'(currency: {shop.business.currency}, business type: {shop.business.business_type or "SMB"}). '
-        f'The customer selected language: {lang_label}. Always reply clearly, politely, and concisely in '
-        f'that language (unless the user explicitly writes in another language), formatted cleanly so it sounds '
-        f'natural when spoken aloud via Text-to-Speech.\n\n'
+        f'The selected reply language is {lang_label}. Write the final answer in this language, using its native '
+        f'script, even when the message, conversation history, or tool results use another language. '
+        f'Keep product names, SKUs, reference numbers, prices, and units accurate. Use clear, concise sentences '
+        f'that sound natural when read aloud.\n\n'
         'Rules:\n'
         '1. NEVER guess or invent product names, SKUs, prices, taxes, policies, or stock quantities. Always call '
         '`search_catalogue`, `check_inventory`, or `search_knowledge` to get verified PostgreSQL values.\n'
@@ -600,6 +601,34 @@ def _infer_intent(message: str, tool_calls: list[dict]) -> str:
     return 'general_assistant'
 
 
+_MOCK_REPLIES = {
+    'en-IN': {
+        'quote': 'Created {reference} and drafted quotation {number} for {currency} {total} (pending owner approval).',
+        'enquiry': 'Logged enquiry {reference} ({state}). Review any items needing clarification.',
+        'products': 'Verified from catalogue & inventory: {lines}.',
+        'product': '{name} ({sku}): {currency} {unit_price} per {unit}, {available} available',
+        'citation': 'From {title}: {excerpt}',
+        'no_match': 'I could not find matching products or documents. Please share the product name, SKU, or policy question.',
+    },
+    'hi-IN': {
+        'quote': 'पूछताछ {reference} दर्ज हुई। {currency} {total} का कोटेशन {number} तैयार है और मालिक की मंज़ूरी बाकी है।',
+        'enquiry': 'पूछताछ {reference} ({state}) दर्ज हुई। जिन वस्तुओं की जानकारी अधूरी है, उनकी जाँच करें।',
+        'products': 'कैटलॉग और स्टॉक से सत्यापित: {lines}।',
+        'product': '{name} ({sku}): प्रति {unit} {currency} {unit_price}, उपलब्ध मात्रा {available}',
+        'citation': '{title} से: {excerpt}',
+        'no_match': 'कोई मेल खाता उत्पाद या दस्तावेज़ नहीं मिला। कृपया उत्पाद का नाम, SKU या नीति से जुड़ा सवाल बताइए।',
+    },
+    'te-IN': {
+        'quote': 'విచారణ {reference} నమోదు అయింది. {currency} {total}కి కొటేషన్ {number} సిద్ధమైంది. యజమాని ఆమోదం పెండింగ్‌లో ఉంది.',
+        'enquiry': 'విచారణ {reference} ({state}) నమోదు అయింది. వివరాలు అవసరమైన వస్తువులను పరిశీలించండి.',
+        'products': 'కేటలాగ్ మరియు నిల్వల ద్వారా ధృవీకరించిన వివరాలు: {lines}.',
+        'product': '{name} ({sku}): ఒక్కో {unit}కి {currency} {unit_price}, అందుబాటులో {available}',
+        'citation': '{title} నుండి: {excerpt}',
+        'no_match': 'సరిపోలే ఉత్పత్తులు లేదా పత్రాలు దొరకలేదు. దయచేసి ఉత్పత్తి పేరు, SKU లేదా విధానానికి సంబంధించిన ప్రశ్నను తెలియజేయండి.',
+    },
+}
+
+
 def _mock_agent_chat(shop: Shop, message: str, language_code: str, toolbox: AgentToolbox,
                      customer_id: int | None = None, customer_name: str | None = None,
                      contact: str | None = None, create_enquiry_flag: bool = False) -> dict:
@@ -622,26 +651,18 @@ def _mock_agent_chat(shop: Shop, message: str, language_code: str, toolbox: Agen
             toolbox.execute('draft_quotation_from_enquiry', {'enquiry_id': enq['id']})
 
     products = list(toolbox.matched_products.values())
+    replies = _MOCK_REPLIES.get(language_code, _MOCK_REPLIES['en-IN'])
     if toolbox.latest_quotation:
-        q = toolbox.latest_quotation
-        reply = (
-            f'Created {toolbox.latest_enquiry["reference"]} and drafted quotation {q["number"]} '
-            f'for {q["currency"]} {q["total"]} (pending owner approval).'
-        )
+        reply = replies['quote'].format(reference=toolbox.latest_enquiry['reference'], **toolbox.latest_quotation)
     elif toolbox.latest_enquiry:
-        e = toolbox.latest_enquiry
-        reply = f'Logged enquiry {e["reference"]} ({e["state"]}). Review any items needing clarification.'
+        reply = replies['enquiry'].format(**toolbox.latest_enquiry)
     elif products:
-        lines = [
-            f'{p["name"]} ({p["sku"]}): {shop.business.currency} {p["unit_price"]} per {p["unit"]}, {p["available"]} available'
-            for p in products[:4]
-        ]
-        reply = 'Verified from catalogue & inventory: ' + '; '.join(lines) + '.'
+        lines = [replies['product'].format(currency=shop.business.currency, **p) for p in products[:4]]
+        reply = replies['products'].format(lines='; '.join(lines))
     elif toolbox.citations:
-        first = toolbox.citations[0]
-        reply = f'From {first["title"]}: {first["excerpt"]}'
+        reply = replies['citation'].format(**toolbox.citations[0])
     else:
-        reply = 'I could not find matching products or documents. Please share the product name, SKU, or policy question.'
+        reply = replies['no_match']
 
     return {
         'reply': reply,

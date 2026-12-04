@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.db import SessionLocal
 from app.models import UserSession
 from app.security import COOKIE, authenticated_session
-from app.services.common import Shop, require_owner
+from app.services.common import DomainError, Shop, require_owner
 
 
 def database() -> Iterator[Session]:
@@ -26,7 +26,10 @@ CurrentSession = Annotated[UserSession, Depends(current_session)]
 
 
 def current_shop(db: Database, session: CurrentSession) -> Shop:
-    return Shop(db, session.user)
+    account = session.user
+    if account.role not in {'owner', 'staff'} or account.business_id is None:
+        raise DomainError(403, 'business_account_required', 'This feature requires a business account.')
+    return Shop(db, account)
 
 
 CurrentShop = Annotated[Shop, Depends(current_shop)]
