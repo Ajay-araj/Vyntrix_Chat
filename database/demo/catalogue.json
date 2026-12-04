@@ -1,0 +1,553 @@
+[
+  {
+    "sku": "CEM-OPC53",
+    "name": "OPC 53 Cement 50 kg",
+    "category": "Building materials",
+    "description": "General-purpose 53 grade cement, sealed 50 kg bag.",
+    "unit": "bag",
+    "unit_price": "390",
+    "tax_percent": 28,
+    "on_hand": 120,
+    "min_stock": 20,
+    "aliases": [
+      "cement",
+      "opc cement",
+      "सीमेंट",
+      "ಸಿಮೆಂಟ್"
+    ]
+  },
+  {
+    "sku": "BLD-TILE20",
+    "name": "Tile Adhesive 20 kg",
+    "category": "Building materials",
+    "description": "Polymer-modified adhesive for ceramic wall and floor tiles.",
+    "unit": "bag",
+    "unit_price": "510",
+    "tax_percent": 18,
+    "on_hand": 28,
+    "min_stock": 8,
+    "aliases": [
+      "tile adhesive",
+      "tile glue"
+    ]
+  },
+  {
+    "sku": "BLD-GROUT1",
+    "name": "White Tile Grout 1 kg",
+    "category": "Building materials",
+    "description": "White cementitious grout for interior tile joints.",
+    "unit": "bag",
+    "unit_price": "145",
+    "tax_percent": 18,
+    "on_hand": 17,
+    "min_stock": 6,
+    "aliases": [
+      "tile grout",
+      "white grout"
+    ]
+  },
+  {
+    "sku": "BLD-SAND25",
+    "name": "Washed Sand 25 kg",
+    "category": "Building materials",
+    "description": "Bagged washed sand for minor masonry work.",
+    "unit": "bag",
+    "unit_price": "95",
+    "tax_percent": 5,
+    "on_hand": 50,
+    "min_stock": 10,
+    "aliases": [
+      "sand bag",
+      "रेत",
+      "ಮರಳು"
+    ]
+  },
+  {
+    "sku": "BLD-BRICK",
+    "name": "Red Clay Brick",
+    "category": "Building materials",
+    "description": "Standard fired clay masonry brick.",
+    "unit": "piece",
+    "unit_price": "11.50",
+    "tax_percent": 5,
+    "on_hand": 540,
+    "min_stock": 60,
+    "aliases": [
+      "red brick",
+      "ईंट",
+      "ಇಟ್ಟಿಗೆ"
+    ]
+  },
+  {
+    "sku": "PL-PVC15",
+    "name": "PVC Pipe 15 mm",
+    "category": "Plumbing",
+    "description": "Three-metre pressure pipe for cold-water plumbing.",
+    "unit": "piece",
+    "unit_price": "145",
+    "tax_percent": 18,
+    "on_hand": 76,
+    "min_stock": 12,
+    "aliases": [
+      "15mm pvc pipe",
+      "15 mm pvc",
+      "15mm पीवीसी पाइप"
+    ]
+  },
+  {
+    "sku": "PL-PVC25",
+    "name": "PVC Pipe 25 mm",
+    "category": "Plumbing",
+    "description": "Three-metre cold-water PVC pressure pipe.",
+    "unit": "piece",
+    "unit_price": "225",
+    "tax_percent": 18,
+    "on_hand": 38,
+    "min_stock": 10,
+    "aliases": [
+      "25mm pvc pipe",
+      "25 mm pvc"
+    ]
+  },
+  {
+    "sku": "PL-CPVC20",
+    "name": "CPVC Pipe 20 mm",
+    "category": "Plumbing",
+    "description": "Three-metre pipe for hot and cold water supply.",
+    "unit": "piece",
+    "unit_price": "295",
+    "tax_percent": 18,
+    "on_hand": 14,
+    "min_stock": 8,
+    "aliases": [
+      "20mm cpvc pipe",
+      "cpvc pipe",
+      "सीपीवीसी पाइप"
+    ]
+  },
+  {
+    "sku": "PL-GI20",
+    "name": "GI Pipe 20 mm",
+    "category": "Plumbing",
+    "description": "Galvanised iron threaded pipe, three metres.",
+    "unit": "piece",
+    "unit_price": "565",
+    "tax_percent": 18,
+    "on_hand": 4,
+    "min_stock": 8,
+    "aliases": [
+      "gi pipe",
+      "20mm gi pipe",
+      "जीआई पाइप"
+    ]
+  },
+  {
+    "sku": "PL-ELB15",
+    "name": "PVC Elbow 15 mm",
+    "category": "Plumbing",
+    "description": "90-degree solvent-weld fitting.",
+    "unit": "piece",
+    "unit_price": "18",
+    "tax_percent": 18,
+    "on_hand": 90,
+    "min_stock": 15,
+    "aliases": [
+      "pvc elbow",
+      "15mm elbow"
+    ]
+  },
+  {
+    "sku": "PL-TEE25",
+    "name": "PVC Tee 25 mm",
+    "category": "Plumbing",
+    "description": "Equal tee for dividing a PVC water line.",
+    "unit": "piece",
+    "unit_price": "35",
+    "tax_percent": 18,
+    "on_hand": 32,
+    "min_stock": 10,
+    "aliases": [
+      "pvc tee",
+      "25mm tee"
+    ]
+  },
+  {
+    "sku": "PL-PTFE",
+    "name": "PTFE Thread Seal Tape",
+    "category": "Plumbing",
+    "description": "White thread-sealing tape, ten metres per roll.",
+    "unit": "roll",
+    "unit_price": "24",
+    "tax_percent": 18,
+    "on_hand": 44,
+    "min_stock": 10,
+    "aliases": [
+      "teflon tape",
+      "plumber tape"
+    ]
+  },
+  {
+    "sku": "PL-VALVE15",
+    "name": "Brass Ball Valve 15 mm",
+    "category": "Plumbing",
+    "description": "Quarter-turn threaded brass shut-off valve.",
+    "unit": "piece",
+    "unit_price": "325",
+    "tax_percent": 18,
+    "on_hand": 9,
+    "min_stock": 6,
+    "aliases": [
+      "ball valve",
+      "brass valve"
+    ]
+  },
+  {
+    "sku": "EL-SW6A",
+    "name": "Modular Switch 6 A",
+    "category": "Electrical",
+    "description": "White one-way modular light switch.",
+    "unit": "piece",
+    "unit_price": "72",
+    "tax_percent": 18,
+    "on_hand": 65,
+    "min_stock": 15,
+    "aliases": [
+      "6a switch",
+      "6 amp switch",
+      "light switch",
+      "स्विच 6a"
+    ]
+  },
+  {
+    "sku": "EL-SW16A",
+    "name": "Modular Switch 16 A",
+    "category": "Electrical",
+    "description": "White heavy-duty modular power switch.",
+    "unit": "piece",
+    "unit_price": "138",
+    "tax_percent": 18,
+    "on_hand": 18,
+    "min_stock": 8,
+    "aliases": [
+      "16a switch",
+      "16 amp switch",
+      "power switch"
+    ]
+  },
+  {
+    "sku": "EL-SKT6A",
+    "name": "Modular Socket 6 A",
+    "category": "Electrical",
+    "description": "Three-pin modular outlet with safety shutter.",
+    "unit": "piece",
+    "unit_price": "115",
+    "tax_percent": 18,
+    "on_hand": 24,
+    "min_stock": 10,
+    "aliases": [
+      "6a socket",
+      "plug socket",
+      "सॉकेट"
+    ]
+  },
+  {
+    "sku": "EL-WIRE15",
+    "name": "Copper Wire 1.5 mm²",
+    "category": "Electrical",
+    "description": "FR insulated copper wire, sold by the metre.",
+    "unit": "metre",
+    "unit_price": "33.50",
+    "tax_percent": 18,
+    "on_hand": 290,
+    "min_stock": 40,
+    "aliases": [
+      "1.5mm wire",
+      "1.5 sq mm wire",
+      "copper wire 1.5mm"
+    ]
+  },
+  {
+    "sku": "EL-WIRE25",
+    "name": "Copper Wire 2.5 mm²",
+    "category": "Electrical",
+    "description": "FR insulated copper wire for socket circuits.",
+    "unit": "metre",
+    "unit_price": "54",
+    "tax_percent": 18,
+    "on_hand": 110,
+    "min_stock": 30,
+    "aliases": [
+      "2.5mm wire",
+      "2.5 sq mm wire"
+    ]
+  },
+  {
+    "sku": "EL-BIND",
+    "name": "GI Binding Wire",
+    "category": "Electrical",
+    "description": "Galvanised binding wire sold in kilogram quantities.",
+    "unit": "kg",
+    "unit_price": "108",
+    "tax_percent": 18,
+    "on_hand": 34,
+    "min_stock": 8,
+    "aliases": [
+      "binding wire",
+      "g i wire",
+      "बाइंडिंग वायर"
+    ]
+  },
+  {
+    "sku": "EL-FAN1200",
+    "name": "Ceiling Fan 1200 mm",
+    "category": "Electrical",
+    "description": "White three-blade ceiling fan for general use.",
+    "unit": "piece",
+    "unit_price": "1890",
+    "tax_percent": 18,
+    "on_hand": 7,
+    "min_stock": 3,
+    "aliases": [
+      "ceiling fan",
+      "1200mm fan",
+      "छत का पंखा",
+      "ಸೀಲಿಂಗ್ ಫ್ಯಾನ್"
+    ]
+  },
+  {
+    "sku": "EL-FAN400",
+    "name": "Wall Fan 400 mm",
+    "category": "Electrical",
+    "description": "Oscillating wall fan with three speed settings.",
+    "unit": "piece",
+    "unit_price": "2420",
+    "tax_percent": 18,
+    "on_hand": 2,
+    "min_stock": 4,
+    "aliases": [
+      "wall fan",
+      "400mm fan",
+      "ವಾಲ್ ಫ್ಯಾನ್"
+    ]
+  },
+  {
+    "sku": "EL-LED9",
+    "name": "LED Bulb 9 W",
+    "category": "Electrical",
+    "description": "Cool white 9-watt LED bulb with a B22 base.",
+    "unit": "piece",
+    "unit_price": "105",
+    "tax_percent": 18,
+    "on_hand": 58,
+    "min_stock": 12,
+    "aliases": [
+      "9w led bulb",
+      "led bulb",
+      "led बल्ब"
+    ]
+  },
+  {
+    "sku": "EL-MCB16",
+    "name": "Single Pole MCB 16 A",
+    "category": "Electrical",
+    "description": "16-amp C-curve miniature circuit breaker.",
+    "unit": "piece",
+    "unit_price": "285",
+    "tax_percent": 18,
+    "on_hand": 15,
+    "min_stock": 6,
+    "aliases": [
+      "16a mcb",
+      "16 amp breaker",
+      "मिनी ब्रेकर"
+    ]
+  },
+  {
+    "sku": "EL-TAPE",
+    "name": "PVC Insulation Tape",
+    "category": "Electrical",
+    "description": "Black general-purpose electrical insulating tape.",
+    "unit": "roll",
+    "unit_price": "28",
+    "tax_percent": 18,
+    "on_hand": 42,
+    "min_stock": 10,
+    "aliases": [
+      "electrical tape",
+      "insulation tape"
+    ]
+  },
+  {
+    "sku": "HW-SCREW35",
+    "name": "Wood Screws 35 mm",
+    "category": "Hardware",
+    "description": "Box of 100 zinc-coated countersunk screws.",
+    "unit": "box",
+    "unit_price": "162",
+    "tax_percent": 18,
+    "on_hand": 19,
+    "min_stock": 5,
+    "aliases": [
+      "35mm wood screws",
+      "wood screws"
+    ]
+  },
+  {
+    "sku": "HW-HINGE4",
+    "name": "Steel Butt Hinge 4 inch",
+    "category": "Hardware",
+    "description": "Four-inch stainless steel door hinge.",
+    "unit": "piece",
+    "unit_price": "128",
+    "tax_percent": 18,
+    "on_hand": 27,
+    "min_stock": 10,
+    "aliases": [
+      "door hinge",
+      "4 inch hinge",
+      "कब्जा"
+    ]
+  },
+  {
+    "sku": "HW-PAD50",
+    "name": "Brass Padlock 50 mm",
+    "category": "Hardware",
+    "description": "Solid brass padlock with three keys.",
+    "unit": "piece",
+    "unit_price": "485",
+    "tax_percent": 18,
+    "on_hand": 11,
+    "min_stock": 4,
+    "aliases": [
+      "padlock",
+      "brass padlock",
+      "50mm padlock",
+      "ताला",
+      "ಬೀಗ"
+    ]
+  },
+  {
+    "sku": "HW-NAIL50",
+    "name": "Steel Nails 50 mm",
+    "category": "Hardware",
+    "description": "Flat-head wire nails sold by the kilogram.",
+    "unit": "kg",
+    "unit_price": "94",
+    "tax_percent": 18,
+    "on_hand": 22,
+    "min_stock": 7,
+    "aliases": [
+      "steel nails",
+      "50mm nails",
+      "कील"
+    ]
+  },
+  {
+    "sku": "TL-HAMMER",
+    "name": "Claw Hammer 450 g",
+    "category": "Tools",
+    "description": "Forged steel head with fibre handle.",
+    "unit": "piece",
+    "unit_price": "390",
+    "tax_percent": 18,
+    "on_hand": 8,
+    "min_stock": 4,
+    "aliases": [
+      "claw hammer",
+      "hammer",
+      "हथौड़ा",
+      "ಸುತ್ತಿಗೆ"
+    ]
+  },
+  {
+    "sku": "TL-DRILL10",
+    "name": "Rotary Drill 10 mm",
+    "category": "Tools",
+    "description": "Corded variable-speed rotary drill.",
+    "unit": "piece",
+    "unit_price": "2280",
+    "tax_percent": 18,
+    "on_hand": 3,
+    "min_stock": 4,
+    "aliases": [
+      "rotary drill",
+      "electric drill"
+    ]
+  },
+  {
+    "sku": "TL-MASON6",
+    "name": "Masonry Drill Bit 6 mm",
+    "category": "Tools",
+    "description": "Carbide-tipped masonry bit for plugs and anchors.",
+    "unit": "piece",
+    "unit_price": "82",
+    "tax_percent": 18,
+    "on_hand": 25,
+    "min_stock": 7,
+    "aliases": [
+      "6mm drill bit",
+      "masonry bit"
+    ]
+  },
+  {
+    "sku": "TL-MEASURE5",
+    "name": "Tape Measure 5 m",
+    "category": "Tools",
+    "description": "Five-metre retractable tape with a belt clip.",
+    "unit": "piece",
+    "unit_price": "189",
+    "tax_percent": 18,
+    "on_hand": 16,
+    "min_stock": 5,
+    "aliases": [
+      "measuring tape",
+      "5m tape measure"
+    ]
+  },
+  {
+    "sku": "PT-PRIMER1",
+    "name": "Wall Primer 1 L",
+    "category": "Paint",
+    "description": "Water-based interior wall primer.",
+    "unit": "tin",
+    "unit_price": "260",
+    "tax_percent": 18,
+    "on_hand": 21,
+    "min_stock": 6,
+    "aliases": [
+      "wall primer",
+      "primer"
+    ]
+  },
+  {
+    "sku": "PT-EMUL1",
+    "name": "White Interior Emulsion 1 L",
+    "category": "Paint",
+    "description": "Matte white interior wall paint.",
+    "unit": "tin",
+    "unit_price": "410",
+    "tax_percent": 18,
+    "on_hand": 13,
+    "min_stock": 5,
+    "aliases": [
+      "white paint",
+      "white emulsion",
+      "सफेद पेंट"
+    ]
+  },
+  {
+    "sku": "PT-BRUSH2",
+    "name": "Paint Brush 2 inch",
+    "category": "Paint",
+    "description": "Synthetic bristle brush for trim and walls.",
+    "unit": "piece",
+    "unit_price": "82",
+    "tax_percent": 18,
+    "on_hand": 30,
+    "min_stock": 7,
+    "aliases": [
+      "paint brush",
+      "2 inch brush"
+    ]
+  }
+]

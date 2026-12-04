@@ -1,0 +1,41 @@
+from collections.abc import Iterator
+from typing import Annotated
+
+from fastapi import Depends, Request
+from sqlalchemy.orm import Session
+
+from app.db import SessionLocal
+from app.models import UserSession
+from app.security import COOKIE, authenticated_session
+from app.services.common import Shop, require_owner
+
+
+def database() -> Iterator[Session]:
+    with SessionLocal() as db:
+        yield db
+
+
+Database = Annotated[Session, Depends(database)]
+
+
+def current_session(request: Request, db: Database) -> UserSession:
+    return authenticated_session(db, request.cookies.get(COOKIE))
+
+
+CurrentSession = Annotated[UserSession, Depends(current_session)]
+
+
+def current_shop(db: Database, session: CurrentSession) -> Shop:
+    return Shop(db, session.user)
+
+
+CurrentShop = Annotated[Shop, Depends(current_shop)]
+
+
+def owner_shop(shop: CurrentShop) -> Shop:
+    require_owner(shop)
+    return shop
+
+
+OwnerShop = Annotated[Shop, Depends(owner_shop)]
+
