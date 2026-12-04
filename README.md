@@ -1,83 +1,181 @@
-# VYNTRIX CHAT
+<div align="center">
 
-**Your business operations, intelligently connected.**
+# ⚡ VYNTRIX CHAT
 
-> **Hackathon Project** built at **Alva's Institute of Engineering and Technology** by **Team Quadcoders**.
+### *Your business operations, intelligently connected.*
 
-VYNTRIX CHAT is a multi-tenant, voice-enabled Agentic AI and dual-layer RAG business operations workspace for small and medium-sized businesses (SMBs). It connects multilingual voice and text customer enquiries directly to a shop's live PostgreSQL ledger—handling catalogue retrieval, policy-grounded answers with citations, structured enquiry extraction, server-verified quotation drafting, transactional stock reservations, PDF generation, follow-ups, and full auditability.
+<p>
+  <img src="https://img.shields.io/badge/Hackathon_Project-Alva's_Institute_of_Engineering_%26_Technology-111111?style=for-the-badge&logo=sparkles&logoColor=F2F2ED" alt="Alva's Institute of Engineering and Technology" />
+  <img src="https://img.shields.io/badge/Team-Quadcoders-202020?style=for-the-badge&logo=github&logoColor=F2F2ED" alt="Team Quadcoders" />
+</p>
 
----
+<p>
+  <a href="https://vyntrix-chat-1.onrender.com/">
+    <img src="https://img.shields.io/badge/🚀_Launch_Live_App-vyntrix--chat--1.onrender.com-000000?style=for-the-badge&logo=render&logoColor=46E3B7" alt="Live App" />
+  </a>
+  <a href="https://vyntrix-chat.onrender.com/api/v1/health">
+    <img src="https://img.shields.io/badge/🩺_API_Health-200_OK-050505?style=for-the-badge&logo=fastapi&logoColor=009688" alt="API Health" />
+  </a>
+  <a href="https://vyntrix-chat.onrender.com/docs">
+    <img src="https://img.shields.io/badge/📘_OpenAPI_Docs-Swagger_UI-111111?style=for-the-badge&logo=swagger&logoColor=85EA2D" alt="Swagger Docs" />
+  </a>
+</p>
 
-## Live Deployment
+<p>
+  <img src="https://img.shields.io/badge/Backend_Tests-43_Passed-16A34A?style=flat-square&logo=pytest&logoColor=white" alt="43 Tests Passed" />
+  <img src="https://img.shields.io/badge/Frontend_Build-TypeScript_%2B_Vite_OK-2563EB?style=flat-square&logo=vite&logoColor=white" alt="Vite Build OK" />
+  <img src="https://img.shields.io/badge/AI-LangGraph_%7C_Gemini_%7C_Groq-7C3AED?style=flat-square" alt="LangGraph Gemini Groq" />
+  <img src="https://img.shields.io/badge/Voice-Sarvam_AI_(7_Indian_Languages)-EA580C?style=flat-square" alt="Sarvam AI" />
+</p>
 
-- **Web App (Render Static Site):** https://vyntrix-chat-1.onrender.com/
-- **API Backend (Render Web Service):** https://vyntrix-chat.onrender.com/api/v1/health
+<br />
 
----
+[✨ Features](#-key-features--innovations) · [🧱 Tech Stack](#-tech-stack) · [🗺️ Architecture](#-system-architecture) · [🚀 Run Locally](#-run-locally-powershell) · [🧪 Tests](#-tests--verification) · [📚 Docs](#-documentation)
 
-## Target Users
-
-- **Business Owners:** Configure shop policies, GST/tax settings, discount caps, quotation validity, and follow-up intervals; manage product catalogues, stock adjustments, staff accounts, semantic catalogue embeddings, and Knowledge Base RAG documents; approve or reject quotations.
-- **Staff Operators:** Handle customers, process text/voice enquiries, use the AI Studio assistant, create and revise draft quotations, and manage follow-ups.
-- **Customers (Account Portal):** Sign up, log in, and manage customer profile details.
-
----
-
-## Key Features & Innovations
-
-### 1. LangGraph Agentic AI (`backend/app/services/agent.py`)
-- Stateful LangGraph workflow (`llm -> tools -> finalize` with `MAX_TOOL_TURNS = 6`) and loop/duplicate-search guards.
-- **Tool Suite (`AgentToolbox`):**
-  - `search_catalogue` — Hybrid exact/alias/`pg_trgm`/semantic product matching
-  - `search_knowledge` — Business Knowledge RAG with document citations
-  - `check_inventory` — Live `on_hand`, `reserved`, `available`, and low-stock lookup
-  - `list_product_categories` — Active catalogue categories
-  - `lookup_customer` — Search active customers by name, phone, or email
-  - `create_enquiry_and_match` — Idempotent enquiry logging with confirmed item matching
-  - `draft_quotation_from_enquiry` — Drafts `PENDING_APPROVAL` quotations from `MATCHED` enquiries
-  - `get_quotation_status` — Inspects quotation status, validity, and line items
-- **Zero Hallucination on Pricing & Stock:** All unit prices, pre-tax discounts, GST rounding (nearest paisa in INR), stock checks, and quotation totals are computed deterministically by FastAPI and PostgreSQL.
-
-### 2. Multi-Provider AI & Automatic Failover (`config.py`, `extraction.py`, `agent.py`)
-- **Primary + Failover:** Supports **Gemini (`gemini-3.5-flash-lite`)** and **Groq (`llama-3.3-70b-versatile` / `llama-3.1-8b-instant`)**. When `VYNTRIX_AI_MODE=gemini` and `GROQ_API_KEY` is configured, Gemini failures automatically fail over to Groq for both structured extraction and LangGraph tool-calling.
-- Also supports `VYNTRIX_AI_MODE=groq`, `openai` (`gpt-4.1-mini`), `ollama` (local inference), and `mock` (local demo/test only).
-
-### 3. Dual-Layer RAG Architecture
-- **Catalogue Retrieval (`retrieval.py`, `embeddings.py`):** Ranks exact names/SKUs, learned vernacular aliases, family matches, PostgreSQL `pg_trgm` trigram similarity, and semantic vector embeddings (`gemini-embedding-001` or Ollama via `pgvector` or cosine similarity fallback).
-- **Business Knowledge Base RAG (`rag.py`):** Owners can upload, list, re-index, and remove **PDF, TXT, MD, and CSV** files (`policy`, `manual`, `catalogue_spec`, `faq`, `general`) in **Settings → Business Knowledge Base (RAG)**. Documents are chunked with overlap, embedded with `gemini-embedding-001`, searched via hybrid scoring (`0.72` semantic + `0.28` lexical), and rendered with **Knowledge Citations** inside **AI Studio**.
-
-### 4. Multilingual Sarvam Voice Pipeline (`sarvam.py`)
-- Supports Speech-to-Text (`saaras:v4`), Text-to-Speech (`bulbul:v4-flash` / `bulbul:v3`), translation, and language identification across prioritized Indian languages:
-  - **English (`en-IN`)**, **Kannada (`kn-IN`)**, **Malayalam (`ml-IN`)**, **Hindi (`hi-IN`)**, **Tamil (`ta-IN`)**, **Telugu (`te-IN`)**, and **Marathi (`mr-IN`)**.
-- Browser `MediaRecorder` capture with codec fallback, an editable voice transcript verification bar before sending, and on-demand audio playback.
-
-### 5. Human-Safe Guardrails, Transactional Quoting & Security
-- **Clarification Guardrails:** Automatically holds enquiries at `NEEDS_CLARIFICATION` when AI extraction omits dimensions/ratings, changes wording, detects unit mismatches, or finds ambiguous variants; owner resolutions can be saved as reusable product aliases.
-- **Concurrency-Safe Approval:** Row-level locking (`SELECT ... FOR UPDATE` in stable order) and `Idempotency-Key` headers prevent double-reserving stock across concurrent approvals.
-- **PDF Generation & Previews:** Generates ReportLab PDF quotations for approved quotes, plus watermarked `draft` and `rejected` previews.
-- **Multi-Tenant Security:** Tenant-scoped PostgreSQL foreign keys, Argon2id password hashing, revocable JWT HttpOnly cookie sessions, login brute-force rate limiting, strict browser origin allowlist, and owner/staff RBAC.
-
-### 6. State-Reactive 3D Frontend (`frontend/`)
-- Built with **React 19**, **TypeScript**, **Vite**, **Tailwind CSS v4**, **TanStack Query**, **Framer Motion**, **GSAP**, and **Three.js (`@react-three/fiber`, `@react-three/drei`)**.
-- Features a real-time 3D WebGL **AI Orb** that reacts to live assistant states (`idle`, `processing`, `responding`, `error`) with automatic WebGL and reduced-motion fallbacks, structured chat cards (inventory, enquiry summaries, quotation previews, approval prompts, RAG citations), and OpenAPI-generated TypeScript types.
+</div>
 
 ---
 
-## Tech Stack
+> [!NOTE]
+> **Hackathon Submission:** Built at **Alva's Institute of Engineering and Technology** by **Team Quadcoders**.  
+> VYNTRIX CHAT is a multi-tenant, voice-enabled **Agentic AI & Dual-Layer RAG** business operations workspace for SMBs—turning multilingual customer requests directly into verified catalogue matches, policy-grounded answers with citations, draft quotations, transactional stock reservations, PDFs, and audit trails.
 
-| Layer | Technologies |
+---
+
+## 🎯 Quick Launch Buttons
+
+<div align="center">
+
+| Action | Link | Purpose |
+|---|---|---|
+| **🌐 Open Workspace** | [![Open App](https://img.shields.io/badge/Open_Web_App-Click_Here-000000?style=for-the-badge&logo=googlechrome&logoColor=white)](https://vyntrix-chat-1.onrender.com/) | Register, manage catalogue/RAG docs, and open AI Studio |
+| **💬 AI Studio** | [![AI Studio](https://img.shields.io/badge/AI_Studio-/chat-111111?style=for-the-badge&logo=probot&logoColor=F2F2ED)](https://vyntrix-chat-1.onrender.com/chat) | Multilingual voice + LangGraph RAG assistant |
+| **⚙️ Knowledge RAG** | [![Settings RAG](https://img.shields.io/badge/Knowledge_RAG-/settings-202020?style=for-the-badge&logo=readthedocs&logoColor=F2F2ED)](https://vyntrix-chat-1.onrender.com/settings) | Upload PDF/TXT/MD/CSV docs & rebuild vector index |
+| **⚡ API Health** | [![API Status](https://img.shields.io/badge/Backend_Health-/api/v1/health-065F46?style=for-the-badge&logo=postgresql&logoColor=white)](https://vyntrix-chat.onrender.com/api/v1/health) | Live PostgreSQL + FastAPI readiness check |
+
+</div>
+
+---
+
+## 🧱 Tech Stack
+
+<div align="center">
+
+### Frontend & 3D Experience
+![React](https://img.shields.io/badge/React_19-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite_7-646CFF?style=for-the-badge&logo=vite&logoColor=white)
+![TailwindCSS](https://img.shields.io/badge/Tailwind_CSS_4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)
+![Three.js](https://img.shields.io/badge/Three.js_%2B_R3F-000000?style=for-the-badge&logo=threedotjs&logoColor=white)
+![Framer Motion](https://img.shields.io/badge/Framer_Motion-0055FF?style=for-the-badge&logo=framer&logoColor=white)
+![GSAP](https://img.shields.io/badge/GSAP-88CE02?style=for-the-badge&logo=greensock&logoColor=black)
+![TanStack Query](https://img.shields.io/badge/TanStack_Query-FF4154?style=for-the-badge&logo=reactquery&logoColor=white)
+
+### Backend, AI Agents & Dual-Layer RAG
+![Python](https://img.shields.io/badge/Python_3.14-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white)
+![Google Gemini](https://img.shields.io/badge/Gemini_3.5_%2B_Embeddings-4285F4?style=for-the-badge&logo=googlegemini&logoColor=white)
+![Groq](https://img.shields.io/badge/Groq_Failover-F55036?style=for-the-badge&logo=lightning&logoColor=white)
+![Sarvam AI](https://img.shields.io/badge/Sarvam_Voice_STT%2FTTS-FF6B00?style=for-the-badge&logo=googleassistant&logoColor=white)
+
+### Database, Security & Deployment
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL_16_(pg__trgm)-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
+![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy_2_%2B_Alembic-D71F00?style=for-the-badge&logo=sqlalchemy&logoColor=white)
+![JWT](https://img.shields.io/badge/JWT_HttpOnly_%2B_Argon2id-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)
+![Render](https://img.shields.io/badge/Render_Cloud-46E3B7?style=for-the-badge&logo=render&logoColor=black)
+![Vercel](https://img.shields.io/badge/Vercel_Ready-000000?style=for-the-badge&logo=vercel&logoColor=white)
+
+</div>
+
+---
+
+## 🗺️ System Architecture
+
+```mermaid
+flowchart LR
+    User(["👤 Owner / Staff<br/>Voice or Text"]) --> UI["🌐 React 19 + Three.js AI Orb<br/>(vyntrix-chat-1.onrender.com)"]
+    UI -->|"/api/* Same-Origin Proxy<br/>HttpOnly JWT Cookie"| API["⚡ FastAPI API<br/>(vyntrix-chat.onrender.com)"]
+
+    API <-->|"saaras:v4 STT / bulbul TTS<br/>7 Indian Languages"| Sarvam["🎙️ Sarvam AI"]
+    API --> Graph["🤖 LangGraph Agent<br/>(llm → tools → finalize)"]
+
+    Graph <-->|"Primary LLM"| Gemini["✨ Gemini 3.5 Flash-Lite"]
+    Graph <-.->|"Auto Failover"| Groq["⚡ Groq LLM"]
+
+    Graph --> Tools{"🛠️ AgentToolbox"}
+    Tools -->|"Exact + Alias + pg_trgm<br/>+ gemini-embedding-001"| CatRAG["📦 Catalogue Agentic RAG"]
+    Tools -->|"PDF / TXT / MD / CSV<br/>0.72 Semantic + 0.28 Lexical"| DocRAG["📚 Knowledge Base RAG"]
+    Tools -->|"Atomic Row-Lock &<br/>Idempotency-Key"| ERP["🧾 Enquiries, Quotes & Stock"]
+
+    CatRAG & DocRAG & ERP --> DB[("🐘 PostgreSQL 16<br/>Tenant-Isolated Ledger")]
+```
+
+---
+
+## ✨ Key Features & Innovations
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🤖 Grounded LangGraph Agentic AI</h3>
+      <p>Stateful tool-calling graph (<code>llm → tools → finalize</code>) with empty-KB &amp; duplicate-search loop guards and idempotent enquiry creation.</p>
+      <ul>
+        <li><code>search_catalogue</code> · <code>search_knowledge</code></li>
+        <li><code>check_inventory</code> · <code>list_product_categories</code></li>
+        <li><code>lookup_customer</code> · <code>create_enquiry_and_match</code></li>
+        <li><code>draft_quotation_from_enquiry</code> · <code>get_quotation_status</code></li>
+      </ul>
+      <p><strong>Zero Hallucination:</strong> Prices, GST %, discounts, and stock are computed strictly on the server.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>📚 Dual-Layer RAG + Live Citations</h3>
+      <p>Unifies structured operational data with unstructured business documents in one agent:</p>
+      <ul>
+        <li><strong>Catalogue RAG:</strong> Exact SKU/name, learned vernacular aliases, PostgreSQL <code>pg_trgm</code> fuzzy ranking, and 768-dim <code>gemini-embedding-001</code> vectors.</li>
+        <li><strong>Knowledge Base RAG:</strong> Upload <code>PDF</code>, <code>TXT</code>, <code>MD</code>, or <code>CSV</code> policies, manuals, and FAQs with chunk overlap and clickable citations inside AI Studio.</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎙️ Multilingual Voice + 3D AI Orb</h3>
+      <p>Native regional Indian language pipeline powered by <strong>Sarvam AI</strong> &amp; <strong>Three.js</strong>:</p>
+      <ul>
+        <li><kbd>en-IN</kbd> English · <kbd>kn-IN</kbd> ಕನ್ನಡ · <kbd>ml-IN</kbd> മലയാളം</li>
+        <li><kbd>hi-IN</kbd> हिन्दी · <kbd>ta-IN</kbd> தமிழ் · <kbd>te-IN</kbd> తెలుగు · <kbd>mr-IN</kbd> मराठी</li>
+        <li>Browser <code>MediaRecorder</code> capture + editable transcript verification bar + on-demand TTS playback.</li>
+        <li>State-reactive 3D WebGL <strong>AI Orb</strong> (<code>idle</code>, <code>processing</code>, <code>responding</code>, <code>error</code>).</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🛡️ Human-Safe Quoting &amp; Multi-Tenancy</h3>
+      <p>Built for real SMB financial &amp; inventory safety:</p>
+      <ul>
+        <li><strong>Clarification Guardrails:</strong> Blocks silent auto-match on unit mismatches, omitted ratings/sizes, or ambiguous variants; owner fixes learn aliases automatically.</li>
+        <li><strong>Concurrency-Safe Approval:</strong> Row-level DB locks + <code>Idempotency-Key</code> headers prevent double stock reservation; exports ReportLab PDFs.</li>
+        <li><strong>RBAC &amp; Audit:</strong> Argon2id passwords, revocable HttpOnly JWT sessions, and full audit log.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 👥 Target Users
+
+| Role | Capabilities |
 |---|---|
-| **Frontend** | React 19, TypeScript, Vite, Tailwind CSS, TanStack Query, React Router, Framer Motion, GSAP, Three.js (`@react-three/fiber`), Recharts, Zod |
-| **Backend** | FastAPI, Python 3.14, SQLAlchemy 2, Alembic, Pydantic v2, HTTPX, PyJWT, Argon2-CFFI, ReportLab, PyPDF |
-| **AI & Voice** | LangGraph, Google Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`), Groq (`llama-3.1-8b-instant` / `llama-3.3-70b-versatile`), OpenAI / Ollama (optional), Sarvam AI (`saaras:v4`, `bulbul:v4-flash` / `bulbul:v3`) |
-| **Database** | PostgreSQL 16 (`pg_trgm` trigram index, optional `pgvector`, tenant-isolated schemas) |
-| **Deployment** | Render (FastAPI Web Service + PostgreSQL 16 + Static Site) / Vercel (optional frontend proxy) |
+| **Business Owner** | Configure tax/GST, max discounts, and validity rules; manage catalogue, stock adjustments, staff accounts, semantic embeddings, and Knowledge Base RAG docs; approve/reject quotations. |
+| **Staff Operator** | Manage customers, process text/voice enquiries, chat with AI Studio, draft and revise quotations, and track follow-ups. |
+| **Customer** | Self-register and manage customer profile details. |
 
 ---
 
-## Run Locally (PowerShell)
+## 🚀 Run Locally (PowerShell)
 
-Use Python 3.14, Node.js 24, npm, and PostgreSQL 16. Run these commands from the repository root:
+> [!TIP]
+> Requires **Python 3.14**, **Node.js 24**, and **PostgreSQL 16** (Docker Compose or local Postgres).
 
 ```powershell
 if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
@@ -93,7 +191,7 @@ $env:PYTHONPATH = (Join-Path (Get-Location) "backend")
 & ./.venv/Scripts/python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload
 ```
 
-In a second terminal, from the repository root:
+In a second terminal:
 
 ```powershell
 Set-Location frontend
@@ -101,57 +199,53 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-| Address | Purpose |
+| Local URL | Purpose |
 |---|---|
-| `http://127.0.0.1:5173` | Web workspace (Vite dev server + `/api` proxy) |
-| `http://127.0.0.1:8000/docs` | Interactive FastAPI OpenAPI docs |
-| `http://127.0.0.1:8000/api/v1/health` | API & PostgreSQL health check |
-
-Use **Try Demo** on the landing page (when `VYNTRIX_DEMO_LOGIN=true` in demo/development mode) to explore the seeded *Suvarna Hardware & Electricals* workspace, or **Create a workspace** (`/register`) to register a new business.
+| `http://127.0.0.1:5173` | React Workspace (Vite dev server + `/api` proxy) |
+| `http://127.0.0.1:8000/docs` | Interactive FastAPI Swagger Reference |
+| `http://127.0.0.1:8000/api/v1/health` | API & PostgreSQL Health Check |
 
 ---
 
-## Environment Variables
+<details>
+<summary><strong>⚙️ Environment Variables &amp; Multi-Provider Config</strong></summary>
 
-See [`.env.example`](.env.example) and [`backend/.env.example`](backend/.env.example) for all options:
+See [`.env.example`](.env.example) and [`backend/.env.example`](backend/.env.example):
 
-- **Database & Auth:** `DATABASE_URL`, `TEST_DATABASE_URL`, `VYNTRIX_JWT_SECRET` (32+ bytes), `VYNTRIX_ENVIRONMENT` (`demo` / `development` / `production`), `VYNTRIX_COOKIE_SECURE`, `VYNTRIX_ALLOWED_ORIGINS`
-- **AI & Embeddings:** `VYNTRIX_AI_MODE` (`gemini` / `groq` / `openai` / `ollama` / `mock`), `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_EMBED_MODEL` (`gemini-embedding-001`), `GROQ_API_KEY`, `GROQ_MODEL`, `VYNTRIX_SEMANTIC_THRESHOLD`
-- **Voice (Sarvam AI):** `SARVAM_API_KEY`, `SARVAM_STT_MODEL`, `SARVAM_TTS_MODEL`
+- **Core & Auth:** `DATABASE_URL`, `TEST_DATABASE_URL`, `VYNTRIX_JWT_SECRET` (32+ bytes), `VYNTRIX_ENVIRONMENT` (`demo` / `development` / `production`), `VYNTRIX_COOKIE_SECURE`, `VYNTRIX_ALLOWED_ORIGINS`
+- **AI & Failover:** `VYNTRIX_AI_MODE` (`gemini` / `groq` / `openai` / `ollama` / `mock`), `GEMINI_API_KEY`, `GEMINI_MODEL` (`gemini-3.5-flash-lite`), `GEMINI_EMBED_MODEL` (`gemini-embedding-001`), `GROQ_API_KEY`, `GROQ_MODEL`, `VYNTRIX_SEMANTIC_THRESHOLD`
+- **Sarvam Voice:** `SARVAM_API_KEY`, `SARVAM_STT_MODEL` (`saaras:v4`), `SARVAM_TTS_MODEL` (`bulbul:v4-flash`)
 
----
+</details>
 
-## Walk Through the Workflow
+<details>
+<summary><strong>🧭 Workflow Walkthrough</strong></summary>
 
-1. Sign in via **Try Demo** (local) or register a workspace at `/register`.
-2. Open **Settings** to inspect AI/Voice status, click **Rebuild catalogue index** for semantic product embeddings, and upload shop policies/manuals under **Business Knowledge Base (RAG)**.
-3. Open **AI Studio** (`/chat`) and ask a combined product + policy question (or speak via **Voice**) to see verified inventory cards, **Knowledge Citations**, and structured enquiry/quotation actions.
+1. Sign in via **Try Demo** (local *Suvarna Hardware & Electricals*) or register a workspace at `/register`.
+2. Open **Settings** → inspect AI/Voice health, click **Rebuild catalogue index**, and upload policies/manuals under **Business Knowledge Base (RAG)**.
+3. Open **AI Studio** (`/chat`) → ask a combined product + policy question (or use **Voice**) to see verified inventory cards, **Knowledge Citations**, and structured enquiry/quotation actions.
 4. Open **Enquiries** → review extracted items (`I need 20 bags of cement and 10 PVC pipes 15mm` vs ambiguous `Give me 10 pipes`) → resolve clarifications → draft a quotation.
-5. Open **Quotations** → adjust quantities or discounts → **Approve quotation** → download the generated PDF and inspect stock movements in **Inventory**, customer tasks in **Follow-ups**, and events in **Activity log**.
+5. Open **Quotations** → adjust quantities or discounts → **Approve quotation** → download the generated PDF and inspect **Inventory**, **Follow-ups**, and **Activity log**.
+
+</details>
 
 ---
 
-## Tests & Verification
-
-Create a separate PostgreSQL test database (`docker compose exec postgres createdb -U vyntrix vyntrix_test`) and set `TEST_DATABASE_URL` in `.env`, then run:
+## 🧪 Tests & Verification
 
 ```powershell
 & ./.venv/Scripts/python.exe -m pytest backend/tests -v -o pythonpath=backend
 npm.cmd --prefix frontend run build
 ```
 
-- **Backend suite (`backend/tests`):** `43 passed` covering extraction, multilingual matching, RAG chunking/indexing/citations, LangGraph tool loops, Groq failover, PostgreSQL trigrams, embeddings tenant isolation, Sarvam voice contracts, RBAC, and concurrency-safe quotation workflows.
-- **Frontend build (`frontend`):** `tsc --noEmit && vite build` passes cleanly.
+- **Backend (`pytest`):** **43 / 43 passing** (extraction, multilingual matching, RAG chunking/search/citations, LangGraph loops, Groq failover, PostgreSQL trigrams, embeddings tenant isolation, Sarvam voice, RBAC, and concurrent stock reservation).
+- **Frontend (`npm run build`):** `tsc --noEmit && vite build` exits `0`.
 
-To regenerate OpenAPI TypeScript types after backend schema changes (with API running on `:8000`):
-
-```powershell
-npm.cmd --prefix frontend run types:api
-```
+*(To refresh generated OpenAPI TypeScript types while the API runs on `:8000`: `npm.cmd --prefix frontend run types:api`.)*
 
 ---
 
-## Documentation
+## 📚 Documentation
 
 - [Architecture & API Overview](docs/architecture.md)
 - [PostgreSQL Schema Notes](docs/database.md)
@@ -160,4 +254,9 @@ npm.cmd --prefix frontend run types:api
 
 ---
 
-Built with care by **Team Quadcoders** at **Alva's Institute of Engineering and Technology**.
+<div align="center">
+
+**Built with ❤️ by Team Quadcoders**  
+*Alva's Institute of Engineering and Technology*
+
+</div>
