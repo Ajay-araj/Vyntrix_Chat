@@ -26,28 +26,32 @@ def allowed_origins() -> list[str]:
     return origins
 
 
+def _clean_env(name: str, default: str = '') -> str:
+    return os.getenv(name, default).strip().strip('"').strip("'")
+
+
 def gemini_api_key() -> str:
-    return os.getenv('GEMINI_API_KEY', '').strip()
+    return _clean_env('GEMINI_API_KEY')
 
 
 def gemini_model() -> str:
-    return os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite').strip() or 'gemini-3.5-flash-lite'
+    return _clean_env('GEMINI_MODEL', 'gemini-3.5-flash-lite') or 'gemini-3.5-flash-lite'
 
 
 def gemini_embed_model() -> str:
-    return os.getenv('GEMINI_EMBED_MODEL', '').strip()
+    return _clean_env('GEMINI_EMBED_MODEL')
 
 
 def groq_api_key() -> str:
-    return os.getenv('GROQ_API_KEY', '').strip()
+    return _clean_env('GROQ_API_KEY')
 
 
 def groq_model() -> str:
-    return os.getenv('GROQ_MODEL', 'llama-3.3-70b-versatile').strip() or 'llama-3.3-70b-versatile'
+    return _clean_env('GROQ_MODEL', 'llama-3.3-70b-versatile') or 'llama-3.3-70b-versatile'
 
 
 def sarvam_api_key() -> str:
-    return os.getenv('SARVAM_API_KEY', '').strip()
+    return _clean_env('SARVAM_API_KEY')
 
 
 def sarvam_stt_model() -> str:

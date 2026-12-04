@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from typing import Any, TypedDict
 
@@ -22,6 +23,7 @@ from app.services.sarvam import LANGUAGE_BY_CODE, normalize_bcp47
 
 MAX_TOOL_TURNS = 6
 MAX_UNHELPFUL_KNOWLEDGE_SEARCHES = 2
+logger = logging.getLogger('uvicorn.error')
 _KNOWLEDGE_STOPWORDS = frozenset({
     'a', 'an', 'the', 'is', 'are', 'was', 'were', 'do', 'does', 'did', 'you', 'your', 'our', 'we', 'i',
     'for', 'of', 'to', 'in', 'on', 'at', 'by', 'with', 'from', 'and', 'or', 'if', 'any', 'what', 'which',
@@ -759,6 +761,14 @@ _FINALIZE_PROMPT = (
 )
 
 
+def _log_provider_error(provider_name: str, exc: Exception) -> None:
+    if isinstance(exc, httpx.HTTPStatusError):
+        body = exc.response.text[:300].replace('\n', ' ')
+        logger.warning('Agent provider %s HTTP %s: %s', provider_name, exc.response.status_code, body)
+    else:
+        logger.warning('Agent provider %s failed (%s): %s', provider_name, type(exc).__name__, exc)
+
+
 def _to_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
     converted: dict[str, Any] = {}
     for key, value in schema.items():
@@ -918,7 +928,7 @@ def _build_groq_langgraph(url: str, headers: dict[str, str], model: str, system:
                 })
             assistant_msg = {
                 'role': 'assistant',
-                'content': msg.get('content') or '',
+                'content': msg.get('content'),
                 'tool_calls': raw_calls,
             }
             return {
@@ -956,11 +966,9 @@ def _build_groq_langgraph(url: str, headers: dict[str, str], model: str, system:
                     *state['contents'],
                     {'role': 'user', 'content': _FINALIZE_PROMPT},
                 ],
-                'tools': tools,
-                'tool_choice': 'none',
                 'temperature': 0.2,
             },
-            timeout=httpx.Timeout(30.0, connect=6.0),
+            timeout=httpx.Timeout(35.0, connect=10.0),
         )
         response.raise_for_status()
         data = response.json()
@@ -1066,9 +1074,11 @@ def run_agent_chat(
     if active_provider == 'groq':
         try:
             final_state = _invoke_groq(system, user_text, history, toolbox)
-        except DomainError:
+        except DomainError as exc:
+            _log_provider_error('groq', exc)
             raise
-        except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            _log_provider_error('groq', exc)
             raise DomainError(
                 503,
                 'ai_unavailable',
@@ -1078,13 +1088,16 @@ def run_agent_chat(
         try:
             final_state = _invoke_gemini(system, user_text, history, toolbox)
         except (DomainError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            _log_provider_error('gemini', exc)
             if groq_api_key():
                 active_provider = 'groq'
                 try:
                     final_state = _invoke_groq(system, user_text, history, toolbox)
-                except DomainError:
+                except DomainError as groq_exc:
+                    _log_provider_error('groq', groq_exc)
                     raise
-                except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                except (httpx.HTTPError, KeyError, TypeError, ValueError) as groq_exc:
+                    _log_provider_error('groq', groq_exc)
                     raise DomainError(
                         503,
                         'ai_unavailable',
