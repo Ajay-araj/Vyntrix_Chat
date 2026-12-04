@@ -46,7 +46,7 @@ def update_state(shop: Shop, enquiry: Enquiry):
               f'{len(pending)} requested item(s) need product or quantity confirmation.', system=True)
     else:
         enquiry.state = 'MATCHED'
-    if enquiry.analysis_source in {'gemini', 'openai', 'ollama'}:
+    if enquiry.analysis_source in {'gemini', 'groq', 'openai', 'ollama'}:
         requested = len(enquiry.items)
         enquiry.analysis_summary = (
             f'{requested - len(pending)} of {requested} requested lines have a catalogue match and quantity. '

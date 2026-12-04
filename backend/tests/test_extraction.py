@@ -89,3 +89,38 @@ def test_gemini_structured_output_contract(monkeypatch):
     assert output.source == 'gemini' and output.language == 'ml'
     assert [(item.requested, item.quantity, item.unit) for item in output.items] == [('സിമന്റ്', 5, 'bag')]
 
+
+def test_groq_structured_output_and_gemini_failover(monkeypatch):
+    monkeypatch.setenv('VYNTRIX_AI_MODE', 'groq')
+    monkeypatch.setenv('GROQ_API_KEY', 'test-groq-key')
+    monkeypatch.setenv('GROQ_MODEL', 'llama-3.3-70b-versatile')
+    enquiry = 'Need 4 bags of OPC cement.'
+
+    def groq_transport(url, *, headers, json, timeout):
+        assert url == 'https://api.groq.com/openai/v1/chat/completions'
+        assert headers['Authorization'] == 'Bearer test-groq-key'
+        assert json['model'] == 'llama-3.3-70b-versatile'
+        assert json['response_format'] == {'type': 'json_object'}
+        assert timeout is not None
+        return httpx.Response(200, request=httpx.Request('POST', url), json={
+            'choices': [{'message': {'content': '{"language":"en","items":[{"requested":"OPC cement","quantity":4,"unit":"bag"}]}'}}],
+        })
+
+    monkeypatch.setattr(extraction.httpx, 'post', groq_transport)
+    direct = extraction.extract_enquiry(enquiry, 'English')
+    assert direct.source == 'groq'
+    assert [(item.requested, item.quantity, item.unit) for item in direct.items] == [('OPC cement', 4, 'bag')]
+
+    monkeypatch.setenv('VYNTRIX_AI_MODE', 'gemini')
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-gemini-key')
+
+    def gemini_fail_then_groq(url, *, headers, json, timeout):
+        if 'generativelanguage.googleapis.com' in url:
+            raise httpx.ReadTimeout('Simulated Gemini timeout')
+        return groq_transport(url, headers=headers, json=json, timeout=timeout)
+
+    monkeypatch.setattr(extraction.httpx, 'post', gemini_fail_then_groq)
+    fallback = extraction.extract_enquiry(enquiry, 'English')
+    assert fallback.source == 'groq'
+    assert [(item.requested, item.quantity, item.unit) for item in fallback.items] == [('OPC cement', 4, 'bag')]
+

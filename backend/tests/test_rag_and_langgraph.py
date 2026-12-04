@@ -527,3 +527,76 @@ def test_agent_create_enquiry_avoids_duplicates_and_chat_routes_expose_blocks(cl
     last_msg = thread['messages'][-1]
     assert len(last_msg['citations']) >= 1
     assert {b['type'] for b in last_msg['structured']} >= {'enquiry_summary', 'quotation_preview', 'approval_request'}
+
+
+def test_groq_langgraph_agent_and_gemini_failover(monkeypatch):
+    monkeypatch.setenv('VYNTRIX_AI_MODE', 'groq')
+    monkeypatch.setenv('GROQ_API_KEY', 'test-groq-key')
+    monkeypatch.setenv('GROQ_MODEL', 'llama-3.3-70b-versatile')
+
+    fake_shop = SimpleNamespace(
+        business_id=1,
+        business=SimpleNamespace(name='Suvarna Hardware', currency='INR', business_type='Hardware', preferred_language='English'),
+        db=SimpleNamespace(),
+        actor=SimpleNamespace(id=1, role='owner', name='Owner'),
+    )
+    monkeypatch.setattr(
+        agent,
+        'search_knowledge',
+        lambda _shop, _q, **_kw: [{
+            'document_id': 7,
+            'title': 'Delivery & Bulk Pricing Policy',
+            'category': 'policy',
+            'chunk_index': 0,
+            'score': 0.91,
+            'content': 'Orders above INR 5,000 qualify for free local delivery within 24 hours.',
+            'excerpt': 'Orders above INR 5,000 qualify for free local delivery within 24 hours.',
+        }],
+    )
+
+    turn = {'count': 0}
+
+    def fake_groq(url, *, headers, json, timeout):
+        assert url == 'https://api.groq.com/openai/v1/chat/completions'
+        assert headers['Authorization'] == 'Bearer test-groq-key'
+        turn['count'] += 1
+        if turn['count'] == 1:
+            return httpx.Response(200, request=httpx.Request('POST', url), json={
+                'choices': [{'message': {
+                    'role': 'assistant',
+                    'content': '',
+                    'tool_calls': [{
+                        'id': 'call_1',
+                        'type': 'function',
+                        'function': {'name': 'search_knowledge', 'arguments': '{"query": "free delivery"}'},
+                    }],
+                }}],
+            })
+        assert json['messages'][-1]['role'] == 'tool'
+        return httpx.Response(200, request=httpx.Request('POST', url), json={
+            'choices': [{'message': {
+                'role': 'assistant',
+                'content': 'Orders above INR 5,000 qualify for free local delivery per Delivery & Bulk Pricing Policy.',
+            }}],
+        })
+
+    monkeypatch.setattr(httpx, 'post', fake_groq)
+    res = agent.run_agent_chat(fake_shop, message='Do you offer free delivery?', preferred_language='en-IN')
+    assert res['provider'] == 'groq'
+    assert res['intent'] == 'knowledge_lookup'
+    assert len(res['citations']) == 1
+
+    # Also test automatic failover from Gemini to Groq when Gemini fails.
+    monkeypatch.setenv('VYNTRIX_AI_MODE', 'gemini')
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-gemini-key')
+    turn['count'] = 0
+
+    def gemini_fail_then_groq(url, *, headers, json, timeout):
+        if 'generativelanguage.googleapis.com' in url:
+            return httpx.Response(503, request=httpx.Request('POST', url), json={'error': 'unavailable'})
+        return fake_groq(url, headers=headers, json=json, timeout=timeout)
+
+    monkeypatch.setattr(httpx, 'post', gemini_fail_then_groq)
+    failover = agent.run_agent_chat(fake_shop, message='Do you offer free delivery?', preferred_language='en-IN')
+    assert failover['provider'] == 'groq'
+    assert len(failover['citations']) == 1

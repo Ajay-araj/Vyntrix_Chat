@@ -187,7 +187,7 @@ class EnquiryView(View):
     message: str
     reviewed_message: str | None
     language: str
-    analysis_source: Literal['gemini', 'openai', 'ollama', 'mock'] | None
+    analysis_source: Literal['gemini', 'groq', 'openai', 'ollama', 'mock'] | None
     analysis_summary: str | None
     state: str
     processing_error: str | None
@@ -350,7 +350,7 @@ class BusinessView(BaseModel):
     currency: str
     preferred_language: str
     is_demo: bool
-    analysis_provider: Literal['gemini', 'openai', 'ollama', 'mock', 'unavailable']
+    analysis_provider: Literal['gemini', 'groq', 'openai', 'ollama', 'mock', 'unavailable']
     voice_provider: Literal['sarvam', 'unavailable'] = 'unavailable'
 
 
@@ -500,7 +500,7 @@ class AgentChatResponse(BaseModel):
     reply: str
     intent: str
     language_code: str
-    provider: Literal['gemini', 'mock']
+    provider: Literal['gemini', 'groq', 'mock']
     matched_products: list[AgentProductCard] = []
     citations: list[RagCitation] = []
     tool_calls: list[AgentToolTrace] = []

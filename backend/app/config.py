@@ -38,6 +38,14 @@ def gemini_embed_model() -> str:
     return os.getenv('GEMINI_EMBED_MODEL', '').strip()
 
 
+def groq_api_key() -> str:
+    return os.getenv('GROQ_API_KEY', '').strip()
+
+
+def groq_model() -> str:
+    return os.getenv('GROQ_MODEL', 'llama-3.3-70b-versatile').strip() or 'llama-3.3-70b-versatile'
+
+
 def sarvam_api_key() -> str:
     return os.getenv('SARVAM_API_KEY', '').strip()
 
@@ -59,6 +67,8 @@ def analysis_provider() -> str:
     if not mode:
         if gemini_api_key():
             return 'gemini'
+        if groq_api_key() and groq_model():
+            return 'groq'
         if os.getenv('OPENAI_API_KEY', '').strip() and os.getenv('OPENAI_MODEL', '').strip():
             return 'openai'
         return 'unavailable'
@@ -66,6 +76,8 @@ def analysis_provider() -> str:
         return 'mock'
     if mode == 'gemini' and gemini_api_key() and gemini_model():
         return 'gemini'
+    if mode == 'groq' and groq_api_key() and groq_model():
+        return 'groq'
     if mode == 'openai' and os.getenv('OPENAI_API_KEY', '').strip() and os.getenv('OPENAI_MODEL', '').strip():
         return 'openai'
     if mode == 'ollama' and os.getenv('OLLAMA_URL', '').strip() and os.getenv('OLLAMA_MODEL', '').strip():

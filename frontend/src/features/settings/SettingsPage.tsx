@@ -18,6 +18,7 @@ import { formatDateTime } from '../../lib/format'
 
 const providerLabels: Record<Business['analysis_provider'], string> = {
   gemini: 'Gemini AI',
+  groq: 'Groq AI',
   mock: 'Development mock',
   openai: 'OpenAI structured extraction',
   ollama: 'Local Ollama model',

@@ -1,3 +1,4 @@
+import json
 import re
 from typing import Any, TypedDict
 
@@ -5,7 +6,7 @@ import httpx
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import select
 
-from app.config import analysis_provider, gemini_api_key, gemini_model
+from app.config import analysis_provider, gemini_api_key, gemini_model, groq_api_key, groq_model
 from app.models import Quotation
 from app.schemas import EnquiryCreate, ManualItem
 from app.services.common import DomainError, Shop, get_product
@@ -751,6 +752,58 @@ def _mock_agent_chat(shop: Shop, message: str, language_code: str, toolbox: Agen
     }
 
 
+_FINALIZE_PROMPT = (
+    'Do not call any more tools. Provide your final response to the customer using '
+    'only the verified tool results above, and clearly state if any policy or '
+    'document information was not found in the knowledge base.'
+)
+
+
+def _to_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    converted: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == 'type' and isinstance(value, str):
+            converted[key] = value.lower()
+        elif isinstance(value, dict):
+            converted[key] = _to_json_schema(value)
+        else:
+            converted[key] = value
+    return converted
+
+
+def _groq_tools() -> list[dict[str, Any]]:
+    declarations = AGENT_TOOLS[0]['functionDeclarations']
+    return [
+        {
+            'type': 'function',
+            'function': {
+                'name': decl['name'],
+                'description': decl['description'],
+                'parameters': _to_json_schema(decl['parameters']),
+            },
+        }
+        for decl in declarations
+    ]
+
+
+def _compile_agent_graph(call_llm, run_tools, finalize):
+    def route_after_llm(state: AgentState) -> str:
+        return 'tools' if state['pending_calls'] else END
+
+    def route_after_tools(state: AgentState) -> str:
+        return 'finalize' if state['turns'] >= MAX_TOOL_TURNS else 'llm'
+
+    graph = StateGraph(AgentState)
+    graph.add_node('llm', call_llm)
+    graph.add_node('tools', run_tools)
+    graph.add_node('finalize', finalize)
+    graph.add_edge(START, 'llm')
+    graph.add_conditional_edges('llm', route_after_llm, {'tools': 'tools', END: END})
+    graph.add_conditional_edges('tools', route_after_tools, {'llm': 'llm', 'finalize': 'finalize'})
+    graph.add_edge('finalize', END)
+    return graph.compile()
+
+
 def _build_langgraph(url: str, headers: dict[str, str], system: str, toolbox: AgentToolbox):
     def call_gemini(state: AgentState) -> dict:
         response = httpx.post(
@@ -808,16 +861,7 @@ def _build_langgraph(url: str, headers: dict[str, str], system: str, toolbox: Ag
                 'systemInstruction': {'parts': [{'text': system}]},
                 'contents': [
                     *state['contents'],
-                    {
-                        'role': 'user',
-                        'parts': [{
-                            'text': (
-                                'Do not call any more tools. Provide your final response to the customer using '
-                                'only the verified tool results above, and clearly state if any policy or '
-                                'document information was not found in the knowledge base.'
-                            ),
-                        }],
-                    },
+                    {'role': 'user', 'parts': [{'text': _FINALIZE_PROMPT}]},
                 ],
                 'tools': AGENT_TOOLS,
                 'toolConfig': {'functionCallingConfig': {'mode': 'NONE'}},
@@ -832,25 +876,153 @@ def _build_langgraph(url: str, headers: dict[str, str], system: str, toolbox: Ag
         text_parts = [part['text'] for part in parts if isinstance(part, dict) and isinstance(part.get('text'), str)]
         return {'pending_calls': [], 'reply_text': '\n'.join(text_parts).strip()}
 
-    def route_after_gemini(state: AgentState) -> str:
-        if state['pending_calls']:
-            return 'tools'
-        return END
+    return _compile_agent_graph(call_gemini, run_tools, finalize)
 
-    def route_after_tools(state: AgentState) -> str:
-        if state['turns'] >= MAX_TOOL_TURNS:
-            return 'finalize'
-        return 'gemini'
 
-    graph = StateGraph(AgentState)
-    graph.add_node('gemini', call_gemini)
-    graph.add_node('tools', run_tools)
-    graph.add_node('finalize', finalize)
-    graph.add_edge(START, 'gemini')
-    graph.add_conditional_edges('gemini', route_after_gemini, {'tools': 'tools', END: END})
-    graph.add_conditional_edges('tools', route_after_tools, {'gemini': 'gemini', 'finalize': 'finalize'})
-    graph.add_edge('finalize', END)
-    return graph.compile()
+def _build_groq_langgraph(url: str, headers: dict[str, str], model: str, system: str, toolbox: AgentToolbox):
+    tools = _groq_tools()
+
+    def call_groq(state: AgentState) -> dict:
+        response = httpx.post(
+            url,
+            headers=headers,
+            json={
+                'model': model,
+                'messages': [{'role': 'system', 'content': system}, *state['contents']],
+                'tools': tools,
+                'tool_choice': 'auto',
+                'temperature': 0.2,
+            },
+            timeout=httpx.Timeout(30.0, connect=6.0),
+        )
+        response.raise_for_status()
+        data = response.json()
+        choices = data.get('choices') or []
+        if not choices:
+            raise DomainError(503, 'ai_unavailable', 'Groq returned no response.')
+        msg = choices[0].get('message') or {}
+        raw_calls = msg.get('tool_calls') or []
+        if raw_calls:
+            pending_calls = []
+            for call in raw_calls:
+                fn = call.get('function') or {}
+                raw_args = fn.get('arguments') or '{}'
+                try:
+                    parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                except ValueError:
+                    parsed_args = {}
+                pending_calls.append({
+                    'id': call.get('id') or f'call_{len(pending_calls)}',
+                    'name': fn.get('name', ''),
+                    'args': parsed_args if isinstance(parsed_args, dict) else {},
+                })
+            assistant_msg = {
+                'role': 'assistant',
+                'content': msg.get('content') or '',
+                'tool_calls': raw_calls,
+            }
+            return {
+                'contents': [*state['contents'], assistant_msg],
+                'pending_calls': pending_calls,
+                'turns': state['turns'] + 1,
+            }
+        return {
+            'pending_calls': [],
+            'reply_text': str(msg.get('content') or '').strip(),
+        }
+
+    def run_tools(state: AgentState) -> dict:
+        tool_messages = []
+        for call in state['pending_calls']:
+            fn_result = toolbox.execute(call.get('name', ''), call.get('args') or {})
+            tool_messages.append({
+                'role': 'tool',
+                'tool_call_id': call['id'],
+                'content': json.dumps(fn_result),
+            })
+        return {
+            'contents': [*state['contents'], *tool_messages],
+            'pending_calls': [],
+        }
+
+    def finalize(state: AgentState) -> dict:
+        response = httpx.post(
+            url,
+            headers=headers,
+            json={
+                'model': model,
+                'messages': [
+                    {'role': 'system', 'content': system},
+                    *state['contents'],
+                    {'role': 'user', 'content': _FINALIZE_PROMPT},
+                ],
+                'tools': tools,
+                'tool_choice': 'none',
+                'temperature': 0.2,
+            },
+            timeout=httpx.Timeout(30.0, connect=6.0),
+        )
+        response.raise_for_status()
+        data = response.json()
+        choices = data.get('choices') or []
+        content = ((choices[0].get('message') or {}).get('content') or '') if choices else ''
+        return {'pending_calls': [], 'reply_text': str(content).strip()}
+
+    return _compile_agent_graph(call_groq, run_tools, finalize)
+
+
+def _invoke_gemini(
+    system: str,
+    user_text: str,
+    history: list[dict[str, str]] | None,
+    toolbox: AgentToolbox,
+) -> dict:
+    key = gemini_api_key()
+    model = gemini_model()
+    if not key:
+        raise DomainError(
+            503,
+            'ai_unavailable',
+            'Gemini AI is not configured. Set GEMINI_API_KEY and VYNTRIX_AI_MODE=gemini on the server.',
+        )
+    contents: list[dict] = []
+    for turn in (history or [])[-8:]:
+        role = 'model' if turn.get('role') == 'assistant' else 'user'
+        text = str(turn.get('text') or '').strip()
+        if text:
+            contents.append({'role': role, 'parts': [{'text': text}]})
+    contents.append({'role': 'user', 'parts': [{'text': user_text}]})
+    url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
+    headers = {'x-goog-api-key': key, 'Content-Type': 'application/json'}
+    app_graph = _build_langgraph(url, headers, system, toolbox)
+    return app_graph.invoke({'contents': contents, 'pending_calls': [], 'reply_text': '', 'turns': 0})
+
+
+def _invoke_groq(
+    system: str,
+    user_text: str,
+    history: list[dict[str, str]] | None,
+    toolbox: AgentToolbox,
+) -> dict:
+    key = groq_api_key()
+    model = groq_model()
+    if not key:
+        raise DomainError(
+            503,
+            'ai_unavailable',
+            'Groq AI is not configured. Set GROQ_API_KEY and VYNTRIX_AI_MODE=groq on the server.',
+        )
+    messages: list[dict] = []
+    for turn in (history or [])[-8:]:
+        role = 'assistant' if turn.get('role') == 'assistant' else 'user'
+        text = str(turn.get('text') or '').strip()
+        if text:
+            messages.append({'role': role, 'content': text})
+    messages.append({'role': 'user', 'content': user_text})
+    url = 'https://api.groq.com/openai/v1/chat/completions'
+    headers = {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
+    app_graph = _build_groq_langgraph(url, headers, model, system, toolbox)
+    return app_graph.invoke({'contents': messages, 'pending_calls': [], 'reply_text': '', 'turns': 0})
 
 
 def run_agent_chat(
@@ -880,22 +1052,6 @@ def run_agent_chat(
             create_enquiry_flag=create_enquiry_flag,
         )
 
-    key = gemini_api_key()
-    model = gemini_model()
-    if not key:
-        raise DomainError(
-            503,
-            'ai_unavailable',
-            'Gemini AI is not configured. Set GEMINI_API_KEY and VYNTRIX_AI_MODE=gemini on the server.',
-        )
-
-    contents: list[dict] = []
-    for turn in (history or [])[-8:]:
-        role = 'model' if turn.get('role') == 'assistant' else 'user'
-        text = str(turn.get('text') or '').strip()
-        if text:
-            contents.append({'role': role, 'parts': [{'text': text}]})
-
     user_context = [f'Customer message: {message}']
     if customer_id:
         user_context.append(f'Active customer_id: {customer_id}')
@@ -903,28 +1059,51 @@ def run_agent_chat(
         user_context.append(f'Customer name: {customer_name}' + (f' (contact: {contact})' if contact else ''))
     if create_enquiry_flag:
         user_context.append('Instruction: Log this request as a formal enquiry and draft a quotation if all items match.')
-    contents.append({'role': 'user', 'parts': [{'text': '\n'.join(user_context)}]})
-
+    user_text = '\n'.join(user_context)
     system = _system_instruction(shop, language_code)
-    url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
-    headers = {'x-goog-api-key': key, 'Content-Type': 'application/json'}
-    app_graph = _build_langgraph(url, headers, system, toolbox)
 
-    try:
-        final_state = app_graph.invoke({
-            'contents': contents,
-            'pending_calls': [],
-            'reply_text': '',
-            'turns': 0,
-        })
-    except DomainError:
-        raise
-    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+    active_provider = provider
+    if active_provider == 'groq':
+        try:
+            final_state = _invoke_groq(system, user_text, history, toolbox)
+        except DomainError:
+            raise
+        except (httpx.HTTPError, KeyError, TypeError, ValueError):
+            raise DomainError(
+                503,
+                'ai_unavailable',
+                'Groq AI assistant is temporarily unavailable. Please retry in a moment.',
+            ) from None
+    elif active_provider == 'gemini':
+        try:
+            final_state = _invoke_gemini(system, user_text, history, toolbox)
+        except (DomainError, httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            if groq_api_key():
+                active_provider = 'groq'
+                try:
+                    final_state = _invoke_groq(system, user_text, history, toolbox)
+                except DomainError:
+                    raise
+                except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                    raise DomainError(
+                        503,
+                        'ai_unavailable',
+                        'AI assistant is temporarily unavailable. Please retry in a moment.',
+                    ) from None
+            elif isinstance(exc, DomainError):
+                raise
+            else:
+                raise DomainError(
+                    503,
+                    'ai_unavailable',
+                    'Gemini AI assistant is temporarily unavailable. Please retry in a moment.',
+                ) from None
+    else:
         raise DomainError(
             503,
             'ai_unavailable',
-            'Gemini AI assistant is temporarily unavailable. Please retry in a moment.',
-        ) from None
+            'AI assistant is not configured. Set GEMINI_API_KEY or GROQ_API_KEY on the server.',
+        )
 
     reply_text = (final_state.get('reply_text') or '').strip()
     if not reply_text:
@@ -934,7 +1113,7 @@ def run_agent_chat(
         'reply': reply_text,
         'intent': _infer_intent(message, toolbox.tool_calls),
         'language_code': language_code,
-        'provider': 'gemini',
+        'provider': active_provider,
         'matched_products': list(toolbox.matched_products.values()),
         'citations': toolbox.citations,
         'tool_calls': toolbox.tool_calls,

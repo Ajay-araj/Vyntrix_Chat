@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.config import analysis_provider, gemini_api_key, gemini_model
+from app.config import analysis_provider, gemini_api_key, gemini_model, groq_api_key, groq_model
 from app.services.common import DomainError
 from app.services.matching import ExtractedItem, detect_language, extract_items, normalize
 
@@ -144,22 +144,65 @@ def gemini_output(prompt: str) -> str:
     return ''.join(text_parts)
 
 
+def groq_output(prompt: str) -> str:
+    key = groq_api_key()
+    model = groq_model()
+    if not key:
+        raise analysis_error()
+    schema_hint = (
+        'Respond ONLY with a valid JSON object matching this exact schema: '
+        '{"language": "en|hi|kn|ml|ta|mixed|unknown", '
+        '"items": [{"requested": string, "quantity": integer|null, "unit": string|null}]}.'
+    )
+    response = httpx.post(
+        'https://api.groq.com/openai/v1/chat/completions',
+        headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
+        json={
+            'model': model,
+            'messages': [
+                {'role': 'system', 'content': f'{INSTRUCTIONS}\n\n{schema_hint}'},
+                {'role': 'user', 'content': prompt},
+            ],
+            'temperature': 0,
+            'response_format': {'type': 'json_object'},
+        },
+        timeout=httpx.Timeout(20.0, connect=5.0),
+    )
+    response.raise_for_status()
+    data = response.json()
+    choices = data.get('choices') or []
+    if not choices:
+        raise analysis_error('Groq returned no usable result. Your enquiry was saved. Retry analysis.')
+    content = (choices[0].get('message') or {}).get('content')
+    if not isinstance(content, str) or not content.strip():
+        raise analysis_error('Groq returned no usable result. Your enquiry was saved. Retry analysis.')
+    return content
+
+
 def extract_enquiry(message: str, preferred_language: str, *, provider: str | None = None) -> Extraction:
     mode = provider or analysis_provider()
     if mode == 'mock':
         return Extraction(detect_language(message), extract_items(message), 'mock')
-    providers = {'gemini': gemini_output, 'openai': openai_output, 'ollama': ollama_output}
+    providers = {'gemini': gemini_output, 'groq': groq_output, 'openai': openai_output, 'ollama': ollama_output}
     if mode not in providers:
         raise analysis_error()
+    prompt = f'Shop language preference: {preferred_language}\nCustomer message:\n{message}'
+    active_mode = mode
     try:
-        prompt = f'Shop language preference: {preferred_language}\nCustomer message:\n{message}'
-        parsed = ModelOutput.model_validate_json(providers[mode](prompt))
-    except (httpx.HTTPError, KeyError, TypeError, AttributeError, ValidationError, ValueError):
-        raise analysis_error() from None
+        parsed = ModelOutput.model_validate_json(providers[active_mode](prompt))
+    except (httpx.HTTPError, DomainError, KeyError, TypeError, AttributeError, ValidationError, ValueError):
+        if provider is None and active_mode == 'gemini' and groq_api_key():
+            active_mode = 'groq'
+            try:
+                parsed = ModelOutput.model_validate_json(groq_output(prompt))
+            except (httpx.HTTPError, DomainError, KeyError, TypeError, AttributeError, ValidationError, ValueError):
+                raise analysis_error() from None
+        else:
+            raise analysis_error() from None
     if any(not normalize(item.requested) for item in parsed.items):
         raise analysis_error('The analysis service returned an invalid product result. Your enquiry was saved.')
     detected = detect_language(message)
     language = detected if detected != 'unknown' else parsed.language
     return Extraction(language, [ExtractedItem(item.requested, item.quantity, item.unit)
-                                 for item in parsed.items], mode)
+                                 for item in parsed.items], active_mode)
 

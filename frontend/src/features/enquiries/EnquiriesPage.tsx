@@ -346,7 +346,7 @@ function EnquiryDetail({
   }
 
   const sourceLabel = record.analysis_source
-    ? { gemini: 'Gemini', mock: 'Development mock', openai: 'OpenAI', ollama: 'Ollama' }[record.analysis_source]
+    ? { gemini: 'Gemini', groq: 'Groq', mock: 'Development mock', openai: 'OpenAI', ollama: 'Ollama' }[record.analysis_source]
     : null
   const catalogueEmpty = !catalogueLoading && !catalogueError && products.length === 0
 

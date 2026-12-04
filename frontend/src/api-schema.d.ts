@@ -798,7 +798,7 @@ export interface components {
              * Analysis Provider
              * @enum {string}
              */
-            analysis_provider: "gemini" | "openai" | "ollama" | "mock" | "unavailable";
+            analysis_provider: "gemini" | "groq" | "openai" | "ollama" | "mock" | "unavailable";
         };
         /** CandidateView */
         CandidateView: {
@@ -968,7 +968,7 @@ export interface components {
             /** Language */
             language: string;
             /** Analysis Source */
-            analysis_source: ("openai" | "ollama" | "mock") | null;
+            analysis_source: ("gemini" | "groq" | "openai" | "ollama" | "mock") | null;
             /** Analysis Summary */
             analysis_summary: string | null;
             /** State */
