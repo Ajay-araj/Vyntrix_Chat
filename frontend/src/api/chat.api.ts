@@ -93,7 +93,10 @@ function createChatApi(prefix: '' | '/customer') {
       apiRequest<ChatThread>(`${prefix}/chat/threads/${threadId}`, { signal }),
     createThread: (title?: string) => apiMutate<ChatThread>(`${prefix}/chat/threads`, 'POST', { title }),
     deleteThread: (threadId: string) => apiMutate<void>(`${prefix}/chat/threads/${threadId}`, 'DELETE'),
-    sendMessage: (payload: ChatSendPayload) => apiMutate<ChatSendResponse>(`${prefix}/chat/messages`, 'POST', payload),
+    sendMessage: (payload: ChatSendPayload, signal: AbortSignal) =>
+      apiRequest<ChatSendResponse>(`${prefix}/chat/messages`, {
+        method: 'POST', body: JSON.stringify(payload), signal,
+      }),
     transcribeVoice: (audioBlob: Blob, language: string, signal?: AbortSignal) => {
       const format = audioBlob.type.split(';', 1)[0]
       const extension = recordingExtensions[format] ?? 'webm'
@@ -102,8 +105,10 @@ function createChatApi(prefix: '' | '/customer') {
       form.append('language', language)
       return apiRequest<VoiceTranscriptionResult>(`${prefix}/voice/transcribe`, { method: 'POST', body: form, signal })
     },
-    synthesizeVoice: (text: string, language: string) =>
-      apiMutate<{ audio_url: string }>(`${prefix}/voice/synthesize`, 'POST', { text, language }),
+    synthesizeVoice: (text: string, language: string, signal: AbortSignal) =>
+      apiRequest<{ audio_url: string }>(`${prefix}/voice/synthesize`, {
+        method: 'POST', body: JSON.stringify({ text, language }), signal,
+      }),
   }
 }
 

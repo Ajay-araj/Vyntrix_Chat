@@ -12,6 +12,7 @@ import {
   Globe2,
   MessageSquarePlus,
   Mic,
+  Pause,
   Paperclip,
   Play,
   Send,
@@ -35,6 +36,7 @@ import { ErrorNotice, LoadingState } from '../../components/ui/States'
 import { useMediaRecorder } from '../../hooks/useMediaRecorder'
 import { useToast } from '../../hooks/useToast'
 import { formatDateTime, formatDuration, formatPrice } from '../../lib/format'
+import { useReplyAudio } from './useReplyAudio'
 
 const AiOrbCanvas = lazy(() => import('../../components/three/AiOrbCanvas'))
 
@@ -55,6 +57,7 @@ export function AiChatPage({ account }: { account: Account }) {
   const queryClient = useQueryClient()
   const { push } = useToast()
   const recorder = useMediaRecorder()
+  const replyAudio = useReplyAudio()
   const isCustomer = account.role === 'customer'
   const assistantApi = isCustomer ? customerChatApi : chatApi
 
@@ -67,17 +70,18 @@ export function AiChatPage({ account }: { account: Account }) {
     return LANGUAGES.find(({ code }) => code === saved)?.code ?? 'en-IN'
   })
   const [sending, setSending] = useState(false)
+  const pendingReply = useRef<{ controller: AbortController; draft: MessageDraft } | null>(null)
+  const [pendingMessage, setPendingMessage] = useState<ChatMessage | null>(null)
+  const [replyStopped, setReplyStopped] = useState(false)
   const [sendError, setSendError] = useState<unknown>()
   const [failedMessage, setFailedMessage] = useState<MessageDraft | null>(null)
 
   // Sarvam Voice Transcript Verification State
   const [transcribing, setTranscribing] = useState(false)
   const [voiceError, setVoiceError] = useState<unknown>()
-  const [playbackError, setPlaybackError] = useState<unknown>()
   const [voiceDraft, setVoiceDraft] = useState<VoiceDraft | null>(null)
-  const [recordingLanguage, setRecordingLanguage] = useState(language)
   const [transcriptionAttempt, setTranscriptionAttempt] = useState(0)
-  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null)
+  const transcriptionRequest = useRef<AbortController | null>(null)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
@@ -98,16 +102,17 @@ export function AiChatPage({ account }: { account: Account }) {
   const chatBackendUnavailable =
     threadsQuery.error instanceof ApiError && threadsQuery.error.code === 'endpoint_not_available'
 
-  const displayedMessages: ChatMessage[] = activeThreadId
+  const savedMessages = activeThreadId
     ? activeThreadQuery.data?.messages ?? localMessages
     : localMessages
+  const displayedMessages = pendingMessage ? [...savedMessages, pendingMessage] : savedMessages
 
   const orbState: AiOrbState =
-    sendError || voiceError || playbackError || recorder.errorMessage
+    sendError || voiceError || replyAudio.error || recorder.errorMessage
       ? 'error'
-      : recorder.recording || sending || transcribing
+      : recorder.recording || sending || transcribing || replyAudio.playback?.status === 'loading'
         ? 'processing'
-        : speakingMessageId
+        : replyAudio.playback?.status === 'playing'
           ? 'responding'
           : 'idle'
 
@@ -116,6 +121,8 @@ export function AiChatPage({ account }: { account: Account }) {
     if (!el) return
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }, [displayedMessages.length, sending])
+
+  useEffect(() => () => pendingReply.current?.controller.abort(), [])
 
   function handleScroll() {
     const el = scrollRef.current
@@ -130,6 +137,9 @@ export function AiChatPage({ account }: { account: Account }) {
     setLocalMessages([])
     setSendError(undefined)
     setFailedMessage(null)
+    setReplyStopped(false)
+    replyAudio.stop()
+    replyAudio.clearError()
     discardVoiceDraft()
   }
 
@@ -139,6 +149,9 @@ export function AiChatPage({ account }: { account: Account }) {
     setLocalMessages([])
     setSendError(undefined)
     setFailedMessage(null)
+    setReplyStopped(false)
+    replyAudio.stop()
+    replyAudio.clearError()
     discardVoiceDraft()
   }
 
@@ -154,27 +167,58 @@ export function AiChatPage({ account }: { account: Account }) {
   }
 
   function discardVoiceDraft() {
+    transcriptionRequest.current?.abort()
+    setTranscribing(false)
     setVoiceDraft(null)
     setVoiceError(undefined)
     recorder.reset()
   }
 
+  function changeLanguage(nextLanguage: string) {
+    transcriptionRequest.current?.abort()
+    setVoiceDraft(null)
+    setVoiceError(undefined)
+    replyAudio.stop()
+    replyAudio.clearError()
+    if (failedMessage?.rawTranscript !== undefined) {
+      setFailedMessage(null)
+      setSendError(undefined)
+    }
+    setLanguage(nextLanguage)
+    window.localStorage.setItem(languageKey, nextLanguage)
+  }
+
+  function stopReply() {
+    const request = pendingReply.current
+    if (!request) return
+    pendingReply.current = null
+    request.controller.abort()
+    setPendingMessage(null)
+    setSending(false)
+    setReplyStopped(true)
+    if (request.draft.rawTranscript === undefined) {
+      setInputText((current) => current || request.draft.text)
+    }
+  }
+
   async function submitMessage({ text, language, rawTranscript }: MessageDraft) {
     const trimmed = text.trim()
-    if (!trimmed || sending) return
+    if (!trimmed || pendingReply.current || recorder.recording) return
 
+    const controller = new AbortController()
+    pendingReply.current = { controller, draft: { text, language, rawTranscript } }
     setSending(true)
+    setReplyStopped(false)
     setSendError(undefined)
     setFailedMessage(null)
 
-    const optimisticUser: ChatMessage = {
+    setPendingMessage({
       id: `pending-${Date.now()}`,
       role: 'user',
       content: trimmed,
       created_at: new Date().toISOString(),
       language,
-    }
-    setLocalMessages((prev) => [...prev, optimisticUser])
+    })
     if (rawTranscript === undefined) setInputText('')
 
     try {
@@ -183,17 +227,25 @@ export function AiChatPage({ account }: { account: Account }) {
         message: trimmed,
         language,
         raw_transcript: rawTranscript,
-      })
+      }, controller.signal)
+      if (controller.signal.aborted) return
+      pendingReply.current = null
       setActiveThreadId(response.thread_id)
-      setLocalMessages((prev) => [
-        ...prev.filter((m) => m.id !== optimisticUser.id),
-        response.message,
-        response.assistant_message,
-      ])
+      setLocalMessages([...savedMessages, response.message, response.assistant_message])
+      queryClient.setQueryData<ChatThread>(['chat-thread', account.id, response.thread_id], (thread) =>
+        thread ? {
+          ...thread,
+          language,
+          updated_at: response.assistant_message.created_at,
+          messages: [...thread.messages, response.message, response.assistant_message],
+        } : undefined,
+      )
+      setPendingMessage(null)
+      if (rawTranscript !== undefined) discardVoiceDraft()
       const changedWorkspaceRecords = response.assistant_message.structured?.some(
         (block) => block.type === 'enquiry_summary' || block.type === 'quotation_preview',
       )
-      await Promise.all([
+      void Promise.all([
         queryClient.invalidateQueries({ queryKey: ['chat-threads', account.id] }),
         queryClient.invalidateQueries({ queryKey: ['chat-thread', account.id, response.thread_id] }),
         ...(changedWorkspaceRecords ? [
@@ -205,11 +257,15 @@ export function AiChatPage({ account }: { account: Account }) {
         ] : []),
       ])
     } catch (err) {
-      setLocalMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id))
+      if (controller.signal.aborted) return
+      setPendingMessage(null)
       setFailedMessage({ text: trimmed, language, rawTranscript })
       setSendError(err)
     } finally {
-      setSending(false)
+      if (!controller.signal.aborted) {
+        pendingReply.current = null
+        setSending(false)
+      }
     }
   }
 
@@ -225,12 +281,13 @@ export function AiChatPage({ account }: { account: Account }) {
       return
     }
     const controller = new AbortController()
+    transcriptionRequest.current = controller
 
-    async function transcribe() {
+    async function transcribe(blob: Blob) {
       setTranscribing(true)
       setVoiceError(undefined)
       try {
-        const res = await assistantApi.transcribeVoice(audioBlob!, recordingLanguage, controller.signal)
+        const res = await assistantApi.transcribeVoice(blob, language, controller.signal)
         if (!controller.signal.aborted) {
           setVoiceDraft({ text: res.transcript, original: res.transcript })
         }
@@ -241,23 +298,14 @@ export function AiChatPage({ account }: { account: Account }) {
       }
     }
 
-    void transcribe()
+    void transcribe(audioBlob)
     return () => controller.abort()
-  }, [assistantApi, audioBlob, recording, recordingLanguage, transcriptionAttempt])
+  }, [assistantApi, audioBlob, recording, language, transcriptionAttempt])
 
-  async function playAssistantTts(msg: ChatMessage) {
-    setSpeakingMessageId(msg.id)
-    setPlaybackError(undefined)
-    try {
-      const url = msg.audio_url ?? (await assistantApi.synthesizeVoice(msg.content, msg.language ?? language)).audio_url
-      const audio = new Audio(url)
-      audio.onended = () => setSpeakingMessageId(null)
-      audio.onerror = () => setSpeakingMessageId(null)
-      await audio.play()
-    } catch (err) {
-      setSpeakingMessageId(null)
-      setPlaybackError(err)
-    }
+  function playAssistantTts(msg: ChatMessage) {
+    void replyAudio.play(msg.id, async (signal) =>
+      msg.audio_url ?? (await assistantApi.synthesizeVoice(msg.content, msg.language ?? language, signal)).audio_url,
+    )
   }
 
   async function copyReply(content: string) {
@@ -364,7 +412,22 @@ export function AiChatPage({ account }: { account: Account }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {replyAudio.playback && (
+              <>
+                {replyAudio.playback.status !== 'loading' && (
+                  <Button variant="secondary" size="sm" onClick={() => void replyAudio.togglePause()}
+                    icon={replyAudio.playback.status === 'paused'
+                      ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}>
+                    {replyAudio.playback.status === 'paused' ? 'Resume audio' : 'Pause audio'}
+                  </Button>
+                )}
+                <Button variant="secondary" size="sm" onClick={replyAudio.stop}
+                  icon={<Square className="h-3.5 w-3.5" />}>
+                  Stop audio
+                </Button>
+              </>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -447,10 +510,13 @@ export function AiChatPage({ account }: { account: Account }) {
                                 <Copy className="h-3.5 w-3.5" /> Copy
                               </button>
                             )}
-                            <button type="button" onClick={() => void playAssistantTts(msg)}
+                            <button type="button" onClick={() => playAssistantTts(msg)}
+                              disabled={replyAudio.playback?.messageId === msg.id}
                               className="inline-flex items-center gap-1 text-[#F2F2ED] hover:underline">
                               <Volume2 className="h-3.5 w-3.5" />
-                              {speakingMessageId === msg.id ? 'Playing…' : 'Listen'}
+                              {replyAudio.playback?.messageId === msg.id ? {
+                                loading: 'Loading audio…', playing: 'Playing…', paused: 'Paused',
+                              }[replyAudio.playback.status] : 'Listen'}
                             </button>
                           </span>
                         )}
@@ -525,18 +591,23 @@ export function AiChatPage({ account }: { account: Account }) {
         </div>
 
         {/* Error & Retry Banners */}
-        {Boolean(sendError || voiceError || playbackError || recorder.errorMessage) && (
+        {replyStopped && (
+          <p role="status" className="border-t border-[#202020] px-5 py-2.5 text-xs text-[#F2F2ED]">
+            Reply stopped. You can edit your message and send it again.
+          </p>
+        )}
+        {Boolean(sendError || voiceError || replyAudio.error || recorder.errorMessage) && (
           <div className="space-y-2 border-t border-[#202020] bg-[#000000] px-5 py-3">
             {recorder.errorMessage && <ErrorNotice error={recorder.errorMessage} />}
             <ErrorNotice
               error={voiceError}
               retry={recorder.audioBlob && !transcribing ? () => setTranscriptionAttempt((count) => count + 1) : undefined}
             />
-            <ErrorNotice error={playbackError} />
+            <ErrorNotice error={replyAudio.error} />
             {Boolean(sendError) && (
               <ErrorNotice
                 error={sendError}
-                retry={failedMessage ? () => void submitMessage(failedMessage) : undefined}
+                retry={failedMessage ? () => void submitMessage({ ...failedMessage, language }) : undefined}
               />
             )}
           </div>
@@ -550,11 +621,17 @@ export function AiChatPage({ account }: { account: Account }) {
                 <Mic className="h-4 w-4" />
                 <span>{transcribing ? 'Transcribing audio…' : voiceDraft ? 'Review & edit voice transcript' : 'Voice recording'}</span>
               </div>
-              {recorder.audioUrl && (
-                <audio controls src={recorder.audioUrl} className="h-8 max-w-[240px]">
-                  Audio preview
-                </audio>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {recorder.audioUrl && (
+                  <audio controls src={recorder.audioUrl} className="h-8 max-w-[240px]">
+                    Audio preview
+                  </audio>
+                )}
+                <Button variant="secondary" size="sm" disabled={sending}
+                  icon={<Trash2 className="h-3.5 w-3.5" />} onClick={discardVoiceDraft}>
+                  Delete recording
+                </Button>
+              </div>
             </div>
 
             {voiceDraft && (
@@ -573,20 +650,13 @@ export function AiChatPage({ account }: { account: Account }) {
                     disabled={sending || !voiceDraft.text.trim()}
                     icon={<Check className="h-3.5 w-3.5" />}
                     onClick={() => {
-                      const draft = { text: voiceDraft.text, language, rawTranscript: voiceDraft.original }
-                      discardVoiceDraft()
-                      void submitMessage(draft)
+                      void submitMessage({ text: voiceDraft.text, language, rawTranscript: voiceDraft.original })
                     }}
                   >
                     Confirm & send
                   </Button>
                 </div>
               </div>
-            )}
-            {!transcribing && (
-              <Button variant="ghost" size="sm" onClick={discardVoiceDraft}>
-                Discard recording
-              </Button>
             )}
           </div>
         )}
@@ -613,10 +683,7 @@ export function AiChatPage({ account }: { account: Account }) {
                   <Select
                     aria-label="Select voice and chat language"
                     value={language}
-                    onChange={(e) => {
-                      setLanguage(e.target.value)
-                      window.localStorage.setItem(languageKey, e.target.value)
-                    }}
+                    onChange={(e) => changeLanguage(e.target.value)}
                     className="border-0 bg-transparent p-0 text-xs focus:ring-0"
                   >
                     {LANGUAGES.map((lang) => (
@@ -646,7 +713,7 @@ export function AiChatPage({ account }: { account: Account }) {
                     icon={<Square className="h-3.5 w-3.5 fill-current" />}
                     onClick={recorder.stop}
                   >
-                    Stop ({formatDuration(recorder.durationSeconds)})
+                    Stop recording ({formatDuration(recorder.durationSeconds)})
                   </Button>
                 ) : (
                   <Button
@@ -654,9 +721,8 @@ export function AiChatPage({ account }: { account: Account }) {
                     size="sm"
                     icon={<Mic className="h-4 w-4 text-[#F2F2ED]" />}
                     onClick={() => {
-                      setVoiceDraft(null)
-                      setVoiceError(undefined)
-                      setRecordingLanguage(language)
+                      replyAudio.stop()
+                      discardVoiceDraft()
                       void recorder.start()
                     }}
                     disabled={transcribing || sending}
@@ -665,16 +731,19 @@ export function AiChatPage({ account }: { account: Account }) {
                   </Button>
                 )}
 
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  loading={sending}
-                  disabled={!inputText.trim() || recorder.recording}
-                  icon={<Send className="h-3.5 w-3.5" />}
-                >
-                  Send
-                </Button>
+                {sending ? (
+                  <Button variant="danger" size="sm"
+                    onClick={(event) => { event.preventDefault(); stopReply() }}
+                    icon={<Square className="h-3.5 w-3.5 fill-current" />}>
+                    Stop reply
+                  </Button>
+                ) : (
+                  <Button type="submit" variant="primary" size="sm"
+                    disabled={!inputText.trim() || recorder.recording}
+                    icon={<Send className="h-3.5 w-3.5" />}>
+                    Send
+                  </Button>
+                )}
               </div>
             </div>
           </div>

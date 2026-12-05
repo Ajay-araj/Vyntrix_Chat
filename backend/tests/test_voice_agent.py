@@ -283,6 +283,84 @@ def test_voice_and_chat_endpoints_integration(client_db, monkeypatch):
     assert body['audio_base64'] is not None
 
 
+def test_thread_language_switch_reaches_agent_and_sarvam(client_db, monkeypatch):
+    client, _ = client_db
+    monkeypatch.setenv('SARVAM_API_KEY', 'test-sarvam-key')
+    monkeypatch.setenv('SARVAM_TTS_MODEL', 'bulbul:v4-flash')
+
+    cases = [
+        ('en-IN', 'simran_en_customer', 'simran', 'I need cement', 'A', 'z'),
+        ('hi-IN', 'kavya_hi_conversational', 'kavya', 'मुझे सीमेंट चाहिए', '\u0900', '\u097f'),
+        ('te-IN', 'kavitha_te_conversation', 'kavitha', 'నాకు సిమెంట్ కావాలి', '\u0c00', '\u0c7f'),
+    ]
+    calls = []
+
+    def sarvam_post(url, **kwargs):
+        if url.endswith('/speech-to-text'):
+            language = kwargs['data']['language_code']
+            calls.append(('stt', language))
+            text = next(row[3] for row in cases if row[0] == language)
+            return httpx.Response(200, request=httpx.Request('POST', url),
+                                  json={'transcript': text, 'language_code': language})
+        assert url.endswith('/text-to-speech')
+        data = kwargs['json']
+        calls.append(('tts', data['language_code'], data['speaker']))
+        return httpx.Response(200, request=httpx.Request('POST', url), json={'audios': ['V0FW']})
+
+    monkeypatch.setattr(sarvam.httpx, 'post', sarvam_post)
+    thread_id = None
+    for language, speaker, legacy_speaker, _, start, end in cases:
+        assert sarvam.resolve_tts_config(language) == ('bulbul:v4-flash', speaker)
+        with monkeypatch.context() as legacy:
+            legacy.setenv('SARVAM_TTS_MODEL', 'bulbul:v3')
+            assert sarvam.resolve_tts_config(language) == ('bulbul:v3', legacy_speaker)
+        transcript = client.post('/api/v1/voice/transcribe',
+                                 files={'audio': ('recording.webm', b'audio', 'audio/webm')},
+                                 data={'language': language})
+        assert transcript.status_code == 200
+        response = client.post('/api/v1/chat/messages', json={
+            'thread_id': thread_id, 'message': transcript.json()['transcript'], 'language': language,
+        })
+        assert response.status_code == 200
+        result = response.json()
+        assert result['thread_id'] == (thread_id or result['thread_id'])
+        thread_id = result['thread_id']
+        reply = result['assistant_message']
+        assert reply['language'] == language
+        assert any(start <= character <= end for character in reply['content'])
+        audio = client.post('/api/v1/voice/synthesize', json={'text': reply['content'], 'language': reply['language']})
+        assert audio.status_code == 200
+        assert calls[-2:] == [('stt', language), ('tts', language, speaker)]
+    saved = client.get(f'/api/v1/chat/threads/{thread_id}').json()
+    assert [message['language'] for message in saved['messages'][1::2]] == [row[0] for row in cases]
+
+
+def test_disconnected_chat_rolls_back_turn_and_workspace_changes(client_db, monkeypatch):
+    from fastapi import Request
+    from app import chat_routes
+
+    client, _ = client_db
+    run_agent = chat_routes.run_agent_chat
+
+    def agent_with_workflow(shop, **kwargs):
+        return run_agent(shop, create_enquiry_flag=True, **kwargs)
+
+    async def disconnected(_request):
+        return True
+
+    monkeypatch.setattr(chat_routes, 'run_agent_chat', agent_with_workflow)
+    monkeypatch.setattr(Request, 'is_disconnected', disconnected)
+    enquiry_path = '/api/v1/enquiries'
+    before = client.get(enquiry_path).json()
+    threads = client.get('/api/v1/chat/threads').json()
+
+    stopped = client.post('/api/v1/chat/messages', json={'message': 'I need 2 bags of cement'})
+    assert stopped.status_code == 499
+    assert stopped.json()['error']['code'] == 'chat_stopped'
+    assert client.get('/api/v1/chat/threads').json() == threads
+    assert client.get(enquiry_path).json() == before
+
+
 def test_voice_stt_errors_and_chat_tts_graceful_degradation(monkeypatch):
     from fastapi.testclient import TestClient
     from app import dependencies

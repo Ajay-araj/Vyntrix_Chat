@@ -1,12 +1,12 @@
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Query, UploadFile
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.chat_routes import (
     ChatMessage, ChatThread, SendResponse, Synthesis, SynthesisRequest, ThreadCreate, ThreadId, ThreadSend,
-    Transcription, synthesize_audio, transcribe_upload,
+    Transcription, ensure_chat_connected, synthesize_audio, transcribe_upload,
 )
 from app.dependencies import CurrentCustomer, Database
 from app.models import CustomerChatMessage, CustomerChatThread
@@ -69,7 +69,7 @@ def delete_thread(thread_id: ThreadId, customer: CurrentCustomer, db: Database):
 
 
 @router.post('/chat/messages', response_model=SendResponse)
-def send_message(payload: ThreadSend, customer: CurrentCustomer, db: Database):
+def send_message(request: Request, payload: ThreadSend, customer: CurrentCustomer, db: Database):
     thread = get_thread(db, customer.id, payload.thread_id, lock=True) if payload.thread_id is not None else None
     language = normalize_bcp47(payload.language or (thread.language if thread else 'en-IN'))
     previous = []
@@ -98,6 +98,7 @@ def send_message(payload: ThreadSend, customer: CurrentCustomer, db: Database):
     db.flush()
     response = SendResponse(thread_id=str(thread.id), message=message_view(user_message),
                             assistant_message=message_view(assistant_message))
+    ensure_chat_connected(request)
     db.commit()
     return response
 

@@ -26,12 +26,12 @@ class LanguageProfile:
 
 
 PRIORITIZED_LANGUAGES: tuple[LanguageProfile, ...] = (
-    LanguageProfile('en-IN', 'en', 'English', 'English', 'simran_en_customer', 'shubh'),
+    LanguageProfile('en-IN', 'en', 'English', 'English', 'simran_en_customer', 'simran'),
     LanguageProfile('kn-IN', 'kn', 'Kannada', 'ಕನ್ನಡ', 'chaitra_kn_conversation', 'shubh'),
     LanguageProfile('ml-IN', 'ml', 'Malayalam', 'മലയാളം', None, 'pooja'),
-    LanguageProfile('hi-IN', 'hi', 'Hindi', 'हिन्दी', 'kavya_hi_conversational', 'shubh'),
+    LanguageProfile('hi-IN', 'hi', 'Hindi', 'हिन्दी', 'kavya_hi_conversational', 'kavya'),
     LanguageProfile('ta-IN', 'ta', 'Tamil', 'தமிழ்', 'aravind_ta_ads', 'ritu'),
-    LanguageProfile('te-IN', 'te', 'Telugu', 'తెలుగు', 'kavitha_te_conversation', 'shubh'),
+    LanguageProfile('te-IN', 'te', 'Telugu', 'తెలుగు', 'kavitha_te_conversation', 'kavitha'),
     LanguageProfile('mr-IN', 'mr', 'Marathi', 'मराठी', 'ishita_mr_conversational', 'ishita'),
 )
 

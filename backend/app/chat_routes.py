@@ -1,7 +1,8 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, File, Form, Path, Query, Response, UploadFile
+from anyio import from_thread
+from fastapi import APIRouter, File, Form, Path, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -184,7 +185,7 @@ def delete_thread(thread_id: ThreadId, shop: CurrentShop):
 
 
 @router.post('/chat/messages', response_model=SendResponse)
-def send_message(shop: CurrentShop, payload: ThreadSend):
+def send_message(request: Request, shop: CurrentShop, payload: ThreadSend):
     if payload.thread_id is None:
         conversation = create_conversation(shop, preferred_language=payload.language or 'en-IN')
         history = []
@@ -204,8 +205,15 @@ def send_message(shop: CurrentShop, payload: ThreadSend):
         thread_id=str(conversation.id), message=message_view(user_message, shop),
         assistant_message=message_view(assistant_message, shop),
     )
+    ensure_chat_connected(request)
     shop.db.commit()
     return response
+
+
+def ensure_chat_connected(request: Request) -> None:
+    # The session rolls back the entire turn if the browser has stopped waiting.
+    if from_thread.run(request.is_disconnected):
+        raise DomainError(499, 'chat_stopped', 'The reply was stopped.')
 
 
 @router.post('/voice/transcribe', response_model=Transcription)
