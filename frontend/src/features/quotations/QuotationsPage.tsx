@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDownToLine, Check, ClipboardList, Plus, SquarePen, Trash2, X } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { ApiError } from '../../api/client'
 import type { Business, Product, Quote } from '../../api/client'
 import { productsApi } from '../../api/products.api'
 import { quotationsApi } from '../../api/quotations.api'
@@ -171,12 +172,13 @@ function QuoteDetailCard({
   const approved = quote.status === 'APPROVED'
 
   async function decide() {
-    if (!confirmAction) return
+    if (!confirmAction || busy) return
     setBusy(true)
     setError(undefined)
     try {
       if (confirmAction === 'approve') {
-        idempotencyKey.current ??= crypto.randomUUID()
+        idempotencyKey.current ??= Array.from(crypto.getRandomValues(new Uint8Array(16)),
+          (part) => part.toString(16).padStart(2, '0')).join('')
         await quotationsApi.approve(quote.id, quote.version, idempotencyKey.current)
       } else {
         await quotationsApi.reject(quote.id, quote.version)
@@ -189,7 +191,11 @@ function QuoteDetailCard({
       })
     } catch (err) {
       setError(err)
-      await onReload()
+      if (err instanceof ApiError && ['stale_version', 'quote_already_decided'].includes(err.code)) {
+        push({ variant: 'warning', title: err.message })
+        setConfirmAction(null)
+        await onReload()
+      }
     } finally {
       setBusy(false)
     }
@@ -288,13 +294,16 @@ function QuoteDetailCard({
             <div className="flex flex-wrap items-center gap-2.5 border-t border-white/8 pt-4">
               {owner && quote.status === 'PENDING_APPROVAL' && (
                 <>
-                  <Button variant="primary" icon={<Check className="h-4 w-4" />} onClick={() => setConfirmAction('approve')}>
+                  <Button variant="primary" icon={<Check className="h-4 w-4" />} onClick={() => { setError(undefined); setConfirmAction('approve') }}>
                     Approve quotation
                   </Button>
-                  <Button variant="danger" icon={<X className="h-4 w-4" />} onClick={() => setConfirmAction('reject')}>
+                  <Button variant="danger" icon={<X className="h-4 w-4" />} onClick={() => { setError(undefined); setConfirmAction('reject') }}>
                     Reject
                   </Button>
                 </>
+              )}
+              {!owner && quote.status === 'PENDING_APPROVAL' && (
+                <p className="text-xs text-[#898989]">A business owner must approve or reject this quotation.</p>
               )}
               {(!approved || owner) && (
                 <Button
@@ -318,7 +327,7 @@ function QuoteDetailCard({
           </>
         )}
 
-        <ErrorNotice error={error} />
+        {!confirmAction && <ErrorNotice error={error} />}
       </CardBody>
 
       <ConfirmDialog
@@ -334,6 +343,7 @@ function QuoteDetailCard({
         confirmLabel={confirmAction === 'approve' ? 'Confirm approval' : 'Confirm rejection'}
         tone={confirmAction === 'approve' ? 'primary' : 'danger'}
         loading={busy}
+        feedback={Boolean(error) && <ErrorNotice error={error} />}
       />
     </Card>
   )

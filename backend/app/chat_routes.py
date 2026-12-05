@@ -214,6 +214,10 @@ def transcribe(
     audio: UploadFile = File(...),
     language: Annotated[str, Form(max_length=24)] = 'unknown',
 ):
+    return transcribe_upload(audio, language)
+
+
+def transcribe_upload(audio: UploadFile, language: str) -> Transcription:
     result = speech_to_text(
         audio.file.read(MAX_AUDIO_BYTES + 1), filename=audio.filename or 'recording.webm',
         content_type=audio.content_type or 'audio/webm', language_code=language,
@@ -228,5 +232,9 @@ def transcribe(
 
 @router.post('/voice/synthesize', response_model=Synthesis)
 def synthesize(_shop: CurrentShop, payload: SynthesisRequest):
+    return synthesize_audio(payload)
+
+
+def synthesize_audio(payload: SynthesisRequest) -> Synthesis:
     result = text_to_speech(payload.text, language_code=payload.language)
     return Synthesis(audio_url=f"data:{result['mime_type']};base64,{result['audio_base64']}")

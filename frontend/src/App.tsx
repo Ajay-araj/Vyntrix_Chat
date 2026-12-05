@@ -96,8 +96,9 @@ function AuthenticatedWorkspace({
         <PageTransition routeKey={sectionKey}>
           {isCustomer ? (
             <Routes location={location}>
+              <Route path="/chat" element={<AiChatPage account={account} />} />
               <Route path="/profile" element={<ProfilePage account={account} onUpdated={onAccountUpdate} />} />
-              <Route path="*" element={<Navigate to="/profile" replace />} />
+              <Route path="*" element={<Navigate to="/chat" replace />} />
             </Routes>
           ) : (
             <Routes location={location}>
@@ -200,7 +201,7 @@ function RouterRoot() {
     queryClient.clear()
     setShowIntro(false)
     setAccount(session)
-    navigate(session.role === 'customer' ? '/profile' : '/', { replace: true })
+    navigate(session.role === 'customer' ? '/chat' : '/', { replace: true })
   }
 
   async function handleLogout() {

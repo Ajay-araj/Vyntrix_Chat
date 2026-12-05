@@ -61,6 +61,7 @@ const staffNav: NavItem[] = [
 ]
 
 const customerNav: NavItem[] = [
+  { to: '/chat', label: 'Customer Assistant', icon: Sparkles },
   { to: '/profile', label: 'Profile', icon: UserCircle2 },
 ]
 

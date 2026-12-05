@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AlertTriangle, X } from 'lucide-react'
 import { Button } from './Button'
@@ -28,7 +29,7 @@ export function Modal({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, onClose])
 
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
@@ -49,7 +50,7 @@ export function Modal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 6 }}
             transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            className={`surface-elevated w-full ${maxWidth} rounded-2xl border border-[#202020] p-6`}
+            className={`surface-elevated max-h-[calc(100dvh-2rem)] w-full overflow-y-auto ${maxWidth} rounded-2xl border border-[#202020] p-6`}
           >
             <div className="flex items-start justify-between gap-4 border-b border-[#202020] pb-4">
               <div>
@@ -69,7 +70,8 @@ export function Modal({
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   )
 }
 
@@ -82,6 +84,7 @@ export function ConfirmDialog({
   confirmLabel = 'Confirm',
   tone = 'primary',
   loading = false,
+  feedback,
 }: {
   open: boolean
   onClose: () => void
@@ -91,13 +94,15 @@ export function ConfirmDialog({
   confirmLabel?: string
   tone?: 'primary' | 'danger'
   loading?: boolean
+  feedback?: ReactNode
 }) {
   return (
-    <Modal open={open} onClose={onClose} title={title} maxWidth="max-w-md">
+    <Modal open={open} onClose={() => { if (!loading) onClose() }} title={title} maxWidth="max-w-md">
       <div className="flex items-start gap-3 rounded-xl border border-[#202020] bg-[#000000] p-3.5 text-sm text-[#F2F2ED]">
         <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#F2F2ED]" aria-hidden="true" />
         <p className="leading-relaxed text-[#F2F2ED]">{description}</p>
       </div>
+      {feedback && <div className="mt-3">{feedback}</div>}
       <div className="mt-5 flex justify-end gap-2.5">
         <Button variant="ghost" onClick={onClose} disabled={loading}>
           Cancel

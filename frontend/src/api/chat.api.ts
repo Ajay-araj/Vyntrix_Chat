@@ -86,21 +86,26 @@ const recordingExtensions: Record<string, string> = {
   'audio/wav': 'wav',
 }
 
-export const chatApi = {
-  listThreads: (signal?: AbortSignal) => apiRequest<ChatThread[]>('/chat/threads', { signal }),
-  getThread: (threadId: string, signal?: AbortSignal) =>
-    apiRequest<ChatThread>(`/chat/threads/${threadId}`, { signal }),
-  createThread: (title?: string) => apiMutate<ChatThread>('/chat/threads', 'POST', { title }),
-  deleteThread: (threadId: string) => apiMutate<void>(`/chat/threads/${threadId}`, 'DELETE'),
-  sendMessage: (payload: ChatSendPayload) => apiMutate<ChatSendResponse>('/chat/messages', 'POST', payload),
-  transcribeVoice: (audioBlob: Blob, language: string, signal?: AbortSignal) => {
-    const format = audioBlob.type.split(';', 1)[0]
-    const extension = recordingExtensions[format] ?? 'webm'
-    const form = new FormData()
-    form.append('audio', audioBlob, `voice-enquiry.${extension}`)
-    form.append('language', language)
-    return apiRequest<VoiceTranscriptionResult>('/voice/transcribe', { method: 'POST', body: form, signal })
-  },
-  synthesizeVoice: (text: string, language: string) =>
-    apiMutate<{ audio_url: string }>('/voice/synthesize', 'POST', { text, language }),
+function createChatApi(prefix: '' | '/customer') {
+  return {
+    listThreads: (signal?: AbortSignal) => apiRequest<ChatThread[]>(`${prefix}/chat/threads`, { signal }),
+    getThread: (threadId: string, signal?: AbortSignal) =>
+      apiRequest<ChatThread>(`${prefix}/chat/threads/${threadId}`, { signal }),
+    createThread: (title?: string) => apiMutate<ChatThread>(`${prefix}/chat/threads`, 'POST', { title }),
+    deleteThread: (threadId: string) => apiMutate<void>(`${prefix}/chat/threads/${threadId}`, 'DELETE'),
+    sendMessage: (payload: ChatSendPayload) => apiMutate<ChatSendResponse>(`${prefix}/chat/messages`, 'POST', payload),
+    transcribeVoice: (audioBlob: Blob, language: string, signal?: AbortSignal) => {
+      const format = audioBlob.type.split(';', 1)[0]
+      const extension = recordingExtensions[format] ?? 'webm'
+      const form = new FormData()
+      form.append('audio', audioBlob, `voice-enquiry.${extension}`)
+      form.append('language', language)
+      return apiRequest<VoiceTranscriptionResult>(`${prefix}/voice/transcribe`, { method: 'POST', body: form, signal })
+    },
+    synthesizeVoice: (text: string, language: string) =>
+      apiMutate<{ audio_url: string }>(`${prefix}/voice/synthesize`, 'POST', { text, language }),
+  }
 }
+
+export const chatApi = createChatApi('')
+export const customerChatApi = createChatApi('/customer')

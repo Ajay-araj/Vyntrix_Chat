@@ -439,3 +439,27 @@ class ConversationMessage(Base, Created):
         CheckConstraint("role IN ('user', 'assistant')", name='role_values'),
     )
 
+
+class CustomerChatThread(Base, Updated):
+    __tablename__ = 'customer_chat_threads'
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    title: Mapped[str] = mapped_column(String(160))
+    language: Mapped[str] = mapped_column(String(16))
+    messages: Mapped[list['CustomerChatMessage']] = relationship(
+        cascade='all, delete-orphan', passive_deletes=True, order_by='CustomerChatMessage.id',
+    )
+
+
+class CustomerChatMessage(Base, Created):
+    __tablename__ = 'customer_chat_messages'
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    thread_id: Mapped[int] = mapped_column(ForeignKey('customer_chat_threads.id', ondelete='CASCADE'), index=True)
+    role: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(Text)
+    raw_transcript: Mapped[str | None] = mapped_column(Text)
+    language: Mapped[str] = mapped_column(String(16))
+    __table_args__ = (CheckConstraint("role IN ('user', 'assistant')", name='role_values'),)
+

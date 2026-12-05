@@ -168,7 +168,7 @@ flowchart LR
 |---|---|
 | **Business Owner** | Configure tax/GST, max discounts, and validity rules; manage catalogue, stock adjustments, staff accounts, semantic embeddings, and Knowledge Base RAG docs; approve/reject quotations. |
 | **Staff Operator** | Manage customers, process text/voice enquiries, chat with AI Studio, draft and revise quotations, and track follow-ups. |
-| **Customer** | Self-register and manage customer profile details. |
+| **Customer** | Self-register, manage profile details, and use a private text and voice assistant to prepare product requests and understand quotations. |
 
 ---
 

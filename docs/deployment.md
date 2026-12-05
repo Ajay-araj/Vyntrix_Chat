@@ -27,4 +27,4 @@ The Blueprint defaults to Singapore and PostgreSQL 16. If connecting a different
 - Verify that the cookie on the Vercel origin has `Secure`, `HttpOnly`, `SameSite=Lax`, and `Path=/api/v1`. A `403 origin_not_allowed` on sign-in or registration usually means the Vercel origin is missing from Render's allowlist.
 - Send a short AI message. For voice, record a brief clip and use **Listen** on the reply to confirm the Sarvam key and proxy work.
 
-Public business and customer signup is enabled. Customer accounts currently support sign-in and profile management. Email verification, password recovery, customer ordering, and payments are outside this release.
+Public business and customer signup is enabled. Customer accounts support sign-in, profile management, and private assistant conversations. The assistant uses the configured Gemini or Groq key, and voice uses Sarvam. Email verification, password recovery, customer ordering, and payments are outside this release.

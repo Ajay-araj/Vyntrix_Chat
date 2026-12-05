@@ -6,6 +6,7 @@ from sqlalchemy import case, select, text
 from app.account_routes import router as account_router
 from app.chat_routes import router as chat_router
 from app.config import voice_provider
+from app.customer_chat_routes import router as customer_chat_router
 from app.dependencies import CurrentShop, Database, OwnerShop
 from app.models import Enquiry, FollowUp, InventoryTransaction, Quotation
 from app.schemas import (
@@ -62,6 +63,7 @@ router = APIRouter(prefix='/api/v1', responses={
 })
 router.include_router(account_router)
 router.include_router(chat_router)
+router.include_router(customer_chat_router)
 
 
 def paginate_rows(rows: list, response: Response, limit: int, offset: int) -> list:

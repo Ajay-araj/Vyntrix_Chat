@@ -5,7 +5,7 @@ from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
-from app.models import UserSession
+from app.models import User, UserSession
 from app.security import COOKIE, authenticated_session
 from app.services.common import DomainError, Shop, require_owner
 
@@ -23,6 +23,16 @@ def current_session(request: Request, db: Database) -> UserSession:
 
 
 CurrentSession = Annotated[UserSession, Depends(current_session)]
+
+
+def current_customer(session: CurrentSession) -> User:
+    account = session.user
+    if account.role != 'customer' or account.business_id is not None:
+        raise DomainError(403, 'customer_account_required', 'This feature requires a customer account.')
+    return account
+
+
+CurrentCustomer = Annotated[User, Depends(current_customer)]
 
 
 def current_shop(db: Database, session: CurrentSession) -> Shop:

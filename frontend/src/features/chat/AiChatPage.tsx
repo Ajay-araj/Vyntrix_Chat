@@ -7,6 +7,7 @@ import {
   BookOpen,
   Check,
   ClipboardList,
+  Copy,
   Eraser,
   Globe2,
   MessageSquarePlus,
@@ -19,7 +20,7 @@ import {
   Volume2,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { chatApi } from '../../api/chat.api'
+import { chatApi, customerChatApi } from '../../api/chat.api'
 import type { ChatMessage, ChatStructuredBlock, ChatThread } from '../../api/chat.api'
 import { ApiError } from '../../api/client'
 import type { Account } from '../../api/client'
@@ -54,6 +55,8 @@ export function AiChatPage({ account }: { account: Account }) {
   const queryClient = useQueryClient()
   const { push } = useToast()
   const recorder = useMediaRecorder()
+  const isCustomer = account.role === 'customer'
+  const assistantApi = isCustomer ? customerChatApi : chatApi
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
   const [localMessages, setLocalMessages] = useState<ChatMessage[]>([])
@@ -80,14 +83,14 @@ export function AiChatPage({ account }: { account: Account }) {
   const [showScrollBottom, setShowScrollBottom] = useState(false)
 
   const threadsQuery = useQuery({
-    queryKey: ['chat-threads'],
-    queryFn: ({ signal }) => chatApi.listThreads(signal),
+    queryKey: ['chat-threads', account.id],
+    queryFn: ({ signal }) => assistantApi.listThreads(signal),
     retry: false,
   })
 
   const activeThreadQuery = useQuery({
-    queryKey: ['chat-thread', activeThreadId],
-    queryFn: ({ signal }) => chatApi.getThread(activeThreadId!, signal),
+    queryKey: ['chat-thread', account.id, activeThreadId],
+    queryFn: ({ signal }) => assistantApi.getThread(activeThreadId!, signal),
     enabled: Boolean(activeThreadId),
     retry: false,
   })
@@ -122,7 +125,17 @@ export function AiChatPage({ account }: { account: Account }) {
   }
 
   async function startNewThread() {
+    if (sending) return
     setActiveThreadId(null)
+    setLocalMessages([])
+    setSendError(undefined)
+    setFailedMessage(null)
+    discardVoiceDraft()
+  }
+
+  function openThread(threadId: string) {
+    if (sending || threadId === activeThreadId) return
+    setActiveThreadId(threadId)
     setLocalMessages([])
     setSendError(undefined)
     setFailedMessage(null)
@@ -131,9 +144,9 @@ export function AiChatPage({ account }: { account: Account }) {
 
   async function deleteThread(threadId: string) {
     try {
-      await chatApi.deleteThread(threadId)
+      await assistantApi.deleteThread(threadId)
       if (activeThreadId === threadId) await startNewThread()
-      await queryClient.invalidateQueries({ queryKey: ['chat-threads'] })
+      await queryClient.invalidateQueries({ queryKey: ['chat-threads', account.id] })
       push({ variant: 'info', title: 'Conversation deleted' })
     } catch (err) {
       setSendError(err)
@@ -165,7 +178,7 @@ export function AiChatPage({ account }: { account: Account }) {
     if (rawTranscript === undefined) setInputText('')
 
     try {
-      const response = await chatApi.sendMessage({
+      const response = await assistantApi.sendMessage({
         thread_id: activeThreadId,
         message: trimmed,
         language,
@@ -181,8 +194,8 @@ export function AiChatPage({ account }: { account: Account }) {
         (block) => block.type === 'enquiry_summary' || block.type === 'quotation_preview',
       )
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['chat-threads'] }),
-        queryClient.invalidateQueries({ queryKey: ['chat-thread', response.thread_id] }),
+        queryClient.invalidateQueries({ queryKey: ['chat-threads', account.id] }),
+        queryClient.invalidateQueries({ queryKey: ['chat-thread', account.id, response.thread_id] }),
         ...(changedWorkspaceRecords ? [
           queryClient.invalidateQueries({ queryKey: ['enquiries'] }),
           queryClient.invalidateQueries({ queryKey: ['enquiry'] }),
@@ -217,7 +230,7 @@ export function AiChatPage({ account }: { account: Account }) {
       setTranscribing(true)
       setVoiceError(undefined)
       try {
-        const res = await chatApi.transcribeVoice(audioBlob!, recordingLanguage, controller.signal)
+        const res = await assistantApi.transcribeVoice(audioBlob!, recordingLanguage, controller.signal)
         if (!controller.signal.aborted) {
           setVoiceDraft({ text: res.transcript, original: res.transcript })
         }
@@ -230,13 +243,13 @@ export function AiChatPage({ account }: { account: Account }) {
 
     void transcribe()
     return () => controller.abort()
-  }, [audioBlob, recording, recordingLanguage, transcriptionAttempt])
+  }, [assistantApi, audioBlob, recording, recordingLanguage, transcriptionAttempt])
 
   async function playAssistantTts(msg: ChatMessage) {
     setSpeakingMessageId(msg.id)
     setPlaybackError(undefined)
     try {
-      const url = msg.audio_url ?? (await chatApi.synthesizeVoice(msg.content, msg.language ?? language)).audio_url
+      const url = msg.audio_url ?? (await assistantApi.synthesizeVoice(msg.content, msg.language ?? language)).audio_url
       const audio = new Audio(url)
       audio.onended = () => setSpeakingMessageId(null)
       audio.onerror = () => setSpeakingMessageId(null)
@@ -247,13 +260,23 @@ export function AiChatPage({ account }: { account: Account }) {
     }
   }
 
+  async function copyReply(content: string) {
+    try {
+      await navigator.clipboard.writeText(content)
+      push({ variant: 'success', title: 'Reply copied' })
+    } catch {
+      push({ variant: 'warning', title: 'Could not copy the reply. Select the text to copy it.' })
+    }
+  }
+
   return (
     <div className="grid h-[calc(100vh-8.5rem)] min-h-[580px] gap-4 lg:grid-cols-12">
       {/* Left Conversation History Sidebar */}
       <aside className="surface-card flex flex-col overflow-hidden rounded-2xl lg:col-span-3">
         <div className="flex items-center justify-between border-b border-[#202020] p-4">
           <h2 className="font-display text-sm font-semibold text-[#F2F2ED]">Conversations</h2>
-          <Button variant="primary" size="sm" icon={<MessageSquarePlus className="h-3.5 w-3.5" />} onClick={() => void startNewThread()}>
+          <Button variant="primary" size="sm" disabled={sending}
+            icon={<MessageSquarePlus className="h-3.5 w-3.5" />} onClick={() => void startNewThread()}>
             New
           </Button>
         </div>
@@ -262,7 +285,7 @@ export function AiChatPage({ account }: { account: Account }) {
           {threadsQuery.isLoading && <LoadingState text="Loading history…" />}
           {chatBackendUnavailable && (
             <div className="rounded-xl border border-[#202020] bg-[#000000] p-3 text-xs leading-relaxed text-[#898989]">
-              Chat thread persistence (<code className="text-[#F2F2ED]">/api/v1/chat/threads</code>) is awaiting backend activation.
+              Conversations are unavailable on the connected server. Try refreshing the page.
             </div>
           )}
           {threadsQuery.data && threadsQuery.data.length === 0 && (
@@ -273,7 +296,8 @@ export function AiChatPage({ account }: { account: Account }) {
               <li key={thread.id} className="group flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => setActiveThreadId(thread.id)}
+                  disabled={sending}
+                  onClick={() => openThread(thread.id)}
                   className={`flex-1 truncate rounded-xl px-3 py-2.5 text-left text-xs transition-colors ${activeThreadId === thread.id
                     ? 'bg-[#202020] text-[#F2F2ED] ring-1 ring-[#202020]'
                     : 'text-[#898989] hover:bg-[#111111] hover:text-[#F2F2ED]'
@@ -284,6 +308,7 @@ export function AiChatPage({ account }: { account: Account }) {
                 <button
                   type="button"
                   aria-label="Delete conversation"
+                  disabled={sending}
                   onClick={() => void deleteThread(thread.id)}
                   className="rounded-lg p-1.5 text-[#898989] opacity-0 transition-opacity hover:bg-[#202020] hover:text-[#F2F2ED] group-hover:opacity-100"
                 >
@@ -308,7 +333,7 @@ export function AiChatPage({ account }: { account: Account }) {
             <div>
               <div className="flex flex-wrap items-center gap-2.5">
                 <h1 className="font-display text-lg font-semibold text-[#F2F2ED]">
-                  Vyntrix <span className="font-serif-italic text-xl font-normal">Intelligence</span>
+                  Vyntrix <span className="font-serif-italic text-xl font-normal">{isCustomer ? 'Customer Assistant' : 'Intelligence'}</span>
                 </h1>
                 <Badge tone={orbState === 'error' ? 'bad' : orbState === 'idle' ? 'neutral' : 'accent'}>
                   {orbState === 'processing'
@@ -329,10 +354,12 @@ export function AiChatPage({ account }: { account: Account }) {
                     : transcribing
                       ? 'Transcribing voice via backend Sarvam pipeline…'
                       : sending
-                        ? 'Processing request against live backend tools…'
+                        ? 'Preparing a reply…'
                         : orbState === 'responding'
                           ? 'Playing synthesized assistant response…'
-                          : 'Ask for stock, quotes, shop matches, or submit voice enquiries'}
+                          : isCustomer
+                            ? 'Get help with enquiries, quotations, and your account'
+                            : 'Ask for stock or quotations, or record a voice enquiry'}
               </p>
             </div>
           </div>
@@ -343,7 +370,7 @@ export function AiChatPage({ account }: { account: Account }) {
               size="sm"
               icon={<Eraser className="h-3.5 w-3.5" />}
               onClick={() => void startNewThread()}
-              disabled={!displayedMessages.length}
+              disabled={sending || !displayedMessages.length}
             >
               Clear chat
             </Button>
@@ -363,15 +390,20 @@ export function AiChatPage({ account }: { account: Account }) {
                 How can Vyntrix <span className="font-serif-italic text-3xl font-normal">assist</span> today?
               </h2>
               <p className="mt-2 text-xs leading-relaxed text-[#898989]">
-                All product availability, shop matches, and quotation numbers come directly from verified backend APIs.
-                Choose a language, then type or tap the microphone.
+                {isCustomer
+                  ? 'Get help writing a product request or understanding a quotation. Choose a language, then type or tap the microphone.'
+                  : 'Check your catalogue and stock, or draft a quotation. Choose a language, then type or tap the microphone.'}
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2">
-                {[
+                {(isCustomer ? [
+                  'Help me write a product request for a shop',
+                  'What should I check before accepting a quotation?',
+                  'How do I update my contact details?',
+                ] : [
                   'I need 20 bags of cement and 10 PVC pipes',
                   'Which items are currently low on stock?',
                   'Show pending quotations awaiting approval',
-                ].map((prompt) => (
+                ]).map((prompt) => (
                   <button
                     key={prompt}
                     type="button"
@@ -408,14 +440,19 @@ export function AiChatPage({ account }: { account: Account }) {
                       <div className="mt-2 flex items-center justify-between gap-3 text-[11px] text-[#898989]">
                         <span>{formatDateTime(msg.created_at)}</span>
                         {!isUser && (
-                          <button
-                            type="button"
-                            onClick={() => void playAssistantTts(msg)}
-                            className="inline-flex items-center gap-1 text-[#F2F2ED] hover:underline"
-                          >
-                            <Volume2 className="h-3.5 w-3.5" />
-                            {speakingMessageId === msg.id ? 'Playing…' : 'Listen'}
-                          </button>
+                          <span className="flex items-center gap-3">
+                            {isCustomer && (
+                              <button type="button" onClick={() => void copyReply(msg.content)}
+                                className="inline-flex items-center gap-1 text-[#F2F2ED] hover:underline">
+                                <Copy className="h-3.5 w-3.5" /> Copy
+                              </button>
+                            )}
+                            <button type="button" onClick={() => void playAssistantTts(msg)}
+                              className="inline-flex items-center gap-1 text-[#F2F2ED] hover:underline">
+                              <Volume2 className="h-3.5 w-3.5" />
+                              {speakingMessageId === msg.id ? 'Playing…' : 'Listen'}
+                            </button>
+                          </span>
                         )}
                       </div>
                     </div>
@@ -566,7 +603,7 @@ export function AiChatPage({ account }: { account: Account }) {
                   void submitMessage({ text: inputText, language })
                 }
               }}
-              placeholder="Ask VYNTRIX AI or describe a customer enquiry…"
+              placeholder={isCustomer ? 'Ask for help or describe what you need…' : 'Ask VYNTRIX AI or describe a customer enquiry…'}
               className="min-h-[52px] border-0 bg-transparent p-0 focus:ring-0"
             />
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#202020] pt-2.5">

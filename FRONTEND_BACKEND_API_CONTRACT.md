@@ -32,7 +32,7 @@ When an unauthenticated request returns `401` with `error.code === "authenticati
 | `/api/v1/auth/reset-password` | `POST` | No | Public | `{ "token": string, "password": string }` | `{ "message": string }` | Reset Password | Proposed |
 | `/api/v1/auth/profile` | `PATCH` | Yes | Any | `{ "name": string, "phone"?: string \| null }` | `AccountView` | User Profile | Live |
 
-Customer signup starts a session using the same cookie as business signup. Customers can sign in and edit their own profile. Business routes require an owner or staff account. Customer discovery and ordering are planned separately.
+Customer signup starts a session using the same cookie as business signup. Customers can sign in, edit their profile, and use their private assistant. Business routes require an owner or staff account. Customer discovery and ordering are planned separately.
 
 **Common Errors:** `401 authentication_required`, `403 business_account_required`, `409 email_unavailable`, `422 invalid_input`.
 
@@ -142,6 +142,8 @@ Threads are private to the signed-in workspace user. List requests accept `limit
 ---
 
 ## 8. Customer Discovery & Razorpay Payments (`src/api/customerPortal.api.ts`, `src/api/payments.api.ts`)
+
+The customer assistant uses `/api/v1/customer/chat/threads`, `/api/v1/customer/chat/messages`, and `/api/v1/customer/voice/{transcribe,synthesize}`. These use the chat and voice payloads above and require a customer account. Customer threads belong to individual accounts. The assistant helps with account questions and drafts requests without access to a business catalogue or quotation records.
 
 | Endpoint | Method | Auth | Role | Request / Query | Response | Frontend Page | Status |
 |---|---|---|---|---|---|---|---|
