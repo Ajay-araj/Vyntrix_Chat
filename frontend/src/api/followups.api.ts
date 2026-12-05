@@ -11,10 +11,12 @@ export interface FollowUpCreatePayload {
 export interface FollowUpUpdatePayload {
   status: FollowUp['status']
   notes: string
+  due_date?: string
 }
 
 export const followupsApi = {
   list: (signal?: AbortSignal) => apiRequest<FollowUp[]>('/follow-ups', { signal }),
+  get: (id: string, signal?: AbortSignal) => apiRequest<FollowUp>(`/follow-ups/${id}`, { signal }),
   create: (payload: FollowUpCreatePayload) => apiMutate<FollowUp>('/follow-ups', 'POST', payload),
   update: (id: number | string, payload: FollowUpUpdatePayload) =>
     apiMutate<FollowUp>(`/follow-ups/${id}`, 'PATCH', payload),

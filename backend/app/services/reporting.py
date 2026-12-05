@@ -9,11 +9,11 @@ from app.services.customers import get_customer
 from app.services.inventory import list_products
 
 
-def list_audit(shop, limit, action=None):
+def list_audit(shop, limit, action=None, *, offset=0):
     query = select(AuditLog).where(AuditLog.business_id == shop.business_id)
     if action:
         query = query.where(AuditLog.action == action)
-    return list(shop.db.scalars(query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit)))
+    return list(shop.db.scalars(query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).offset(offset)))
 
 
 def audit_actions(shop):
@@ -42,7 +42,10 @@ def update_follow_up(shop, follow_id, payload):
         raise DomainError(409, 'approval_required', 'This follow-up belongs to an earlier quotation revision.')
     entry.status = payload.status
     entry.notes = payload.notes
-    audit(shop, 'FOLLOW_UP_UPDATED', 'follow_up', entry.id, f'Follow-up marked {entry.status.lower()}.')
+    if payload.due_date is not None:
+        entry.due_date = payload.due_date
+    audit(shop, 'FOLLOW_UP_UPDATED', 'follow_up', entry.id,
+          f'Follow-up marked {entry.status.lower()}. Due {entry.due_date}.')
     return entry
 
 

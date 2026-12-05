@@ -11,6 +11,15 @@ const shortDate = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata',
 })
 
+const shopCalendar = new Intl.DateTimeFormat('en-IN', {
+  year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Kolkata',
+})
+
+export function shopDateKey(date = new Date()): string {
+  const parts = Object.fromEntries(shopCalendar.formatToParts(date).map(({ type, value }) => [type, value]))
+  return `${parts.year}-${parts.month}-${parts.day}`
+}
+
 const fullDate = new Intl.DateTimeFormat('en-IN', {
   day: 'numeric',
   month: 'short',

@@ -6,6 +6,8 @@ export interface ProductFilters {
   category?: string
   low?: boolean
   active?: boolean
+  limit?: number
+  offset?: number
 }
 
 export interface ProductPayload {
@@ -29,6 +31,8 @@ export const productsApi = {
     if (filters.category) params.set('category', filters.category)
     if (filters.low) params.set('low', 'true')
     if (filters.active !== undefined) params.set('active', String(filters.active))
+    if (filters.limit !== undefined) params.set('limit', String(filters.limit))
+    if (filters.offset !== undefined) params.set('offset', String(filters.offset))
     const qs = params.toString()
     return apiRequest<Product[]>(`/products${qs ? `?${qs}` : ''}`, { signal })
   },

@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDownLeft, ArrowUpRight, Boxes, Search, SlidersHorizontal, X } from 'lucide-react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowDownLeft, ArrowUpRight, Boxes, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import type { Product } from '../../api/client'
 import { inventoryApi } from '../../api/inventory.api'
 import { productsApi } from '../../api/products.api'
@@ -15,73 +15,98 @@ import { PageHeader } from '../../components/ui/PageHeader'
 import { EmptyState, ErrorNotice, LoadingState } from '../../components/ui/States'
 import { DataTable } from '../../components/ui/Table'
 import { formatDateTime, formatLabel, formatPrice } from '../../lib/format'
+import { ProductFormModal } from '../catalogue/CataloguePage'
+
+const PAGE_SIZE = 50
 
 export function InventoryPage({ currency, owner }: { currency?: string; owner: boolean }) {
   const { id } = useParams()
   const [params, setParams] = useSearchParams()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [search, setSearch] = useState('')
+  const [adding, setAdding] = useState(false)
   const lowOnly = params.get('low') === 'true'
 
-  const productsQuery = useQuery({
-    queryKey: ['products', { search, lowOnly }],
-    queryFn: ({ signal }) => productsApi.list({ search, low: lowOnly }, signal),
+  const productsQuery = useInfiniteQuery({
+    queryKey: ['products', 'inventory', search.trim(), lowOnly],
+    queryFn: ({ signal, pageParam }) => productsApi.list({ search, low: lowOnly, limit: PAGE_SIZE, offset: pageParam }, signal),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, _pages, offset) => lastPage.length === PAGE_SIZE ? offset + PAGE_SIZE : undefined,
+    refetchOnMount: 'always',
+  })
+  const summaryQuery = useQuery({
+    queryKey: ['inventory-summary'],
+    queryFn: ({ signal }) => inventoryApi.summary(signal),
+    refetchOnMount: 'always',
   })
 
   const detailQuery = useQuery({
     queryKey: ['product', id],
     queryFn: ({ signal }) => productsApi.get(id!, signal),
     enabled: Boolean(id),
+    refetchOnMount: 'always',
   })
 
-  const items = productsQuery.data ?? []
+  const items = productsQuery.data?.pages.flat() ?? []
   const selected = detailQuery.data
+  const summary = summaryQuery.data
+  const noProducts = summary?.total_products === 0
+  const filterSuffix = lowOnly ? '?low=true' : ''
 
-  const totalOnHand = items.reduce((acc, p) => acc + p.on_hand, 0)
-  const totalReserved = items.reduce((acc, p) => acc + p.reserved, 0)
-  const lowCount = items.filter((p) => p.active && p.available <= p.min_stock && p.available > 0).length
-  const outCount = items.filter((p) => p.active && p.available === 0).length
+  async function refreshStock(productId: number) {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['products'] }),
+      queryClient.invalidateQueries({ queryKey: ['inventory-summary'] }),
+      queryClient.invalidateQueries({ queryKey: ['product', String(productId)] }),
+      queryClient.invalidateQueries({ queryKey: ['stock-history', productId] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+    ])
+  }
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Inventory Management"
-        description="Monitor physical on-hand stock, active quotation reservations, and ledger movements."
+        description="Track stock by product. Available stock is on hand minus units reserved for quotations."
+        actions={owner && (
+          <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setAdding(true)}>
+            Add product
+          </Button>
+        )}
       />
 
       {/* Summary Indicators */}
       <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <div className="surface-card rounded-2xl p-4">
-          <p className="text-xs text-[#898989]">On-hand units</p>
-          <p className="font-mono-num mt-1.5 text-2xl font-bold text-[#F2F2ED]">{totalOnHand}</p>
+          <p className="text-xs text-[#898989]">Active products</p>
+          <p className="font-mono-num mt-1.5 text-2xl font-bold text-[#F2F2ED]">{summary?.active_products ?? '—'}</p>
         </div>
         <div className="surface-card rounded-2xl p-4">
-          <p className="text-xs text-[#898989]">Reserved for quotes</p>
-          <p className="font-mono-num mt-1.5 text-2xl font-bold text-[#F2F2ED]">{totalReserved}</p>
+          <p className="text-xs text-[#898989]">Products with reservations</p>
+          <p className="font-mono-num mt-1.5 text-2xl font-bold text-[#F2F2ED]">{summary?.reserved_products ?? '—'}</p>
         </div>
         <div className="surface-card rounded-2xl p-4">
           <p className="text-xs text-[#898989]">Low stock items</p>
-          <p className="font-mono-num mt-1.5 text-2xl font-bold text-[#F2F2ED]">{lowCount}</p>
+          <p className="font-mono-num mt-1.5 text-2xl font-bold text-[#F2F2ED]">{summary?.low_stock_products ?? '—'}</p>
         </div>
         <div className="surface-card rounded-2xl p-4">
           <p className="text-xs text-[#898989]">Out of stock</p>
-          <p className="font-mono-num mt-1.5 text-2xl font-bold text-[#F2F2ED]">{outCount}</p>
+          <p className="font-mono-num mt-1.5 text-2xl font-bold text-[#F2F2ED]">{summary?.out_of_stock_products ?? '—'}</p>
         </div>
       </div>
 
-      <ErrorNotice error={productsQuery.error ?? detailQuery.error} retry={() => productsQuery.refetch()} />
+      <ErrorNotice error={summaryQuery.error} retry={() => void summaryQuery.refetch()} />
+      <ErrorNotice error={productsQuery.error} retry={() => void productsQuery.refetch()} />
+      <ErrorNotice error={detailQuery.error} retry={() => void detailQuery.refetch()} />
 
       {selected && (
         <InventoryDetailPanel
+          key={selected.id}
           product={selected}
           owner={owner}
-          onUpdated={async () => {
-            await Promise.all([
-              queryClient.invalidateQueries({ queryKey: ['products'] }),
-              queryClient.invalidateQueries({ queryKey: ['product', id] }),
-              queryClient.invalidateQueries({ queryKey: ['stock-history', selected.id] }),
-            ])
-          }}
+          closeTo={`/inventory${filterSuffix}`}
+          onUpdated={() => refreshStock(selected.id)}
         />
       )}
 
@@ -108,11 +133,19 @@ export function InventoryPage({ currency, owner }: { currency?: string; owner: b
           </label>
         </div>
 
-        {productsQuery.isLoading && !productsQuery.data && <LoadingState text="Loading stock ledger…" />}
-
-        {productsQuery.data && items.length === 0 ? (
-          <EmptyState title="No inventory items found" icon={<Boxes className="h-5 w-5" />} />
-        ) : (
+        {productsQuery.isPending ? <LoadingState text="Loading stock ledger…" /> : productsQuery.data && (
+          items.length === 0 ? (
+            <EmptyState
+              title={noProducts ? 'No products in inventory yet' : 'No products match these filters'}
+              description={noProducts ? (owner
+                ? 'Add a catalogue product and enter its actual opening stock.'
+                : 'Ask a workspace owner to add a catalogue product.') : undefined}
+              icon={<Boxes className="h-5 w-5" />}
+              action={!noProducts && (
+                <Button variant="ghost" size="sm" onClick={() => { setSearch(''); setParams({}) }}>Clear filters</Button>
+              )}
+            />
+          ) : (
           <DataTable headers={['Product', 'On hand', 'Reserved', 'Available', 'Reorder level', 'Rate', 'Status', '']}>
             {items.map((row) => {
               const status = !row.active
@@ -125,7 +158,7 @@ export function InventoryPage({ currency, owner }: { currency?: string; owner: b
               return (
                 <tr key={row.id} className={selected?.id === row.id ? 'bg-[#F2F2ED]/8' : 'hover:bg-white/[0.02]'}>
                   <td className="px-4 py-3.5 pl-5">
-                    <Link to={`/inventory/${row.id}`} className="font-medium text-[#F2F2ED] hover:text-[#F2F2ED]">
+                    <Link to={`/inventory/${row.id}${filterSuffix}`} className="font-medium text-[#F2F2ED] hover:underline">
                       {row.name}
                     </Link>
                     <p className="text-xs text-[#898989]">{row.sku}</p>
@@ -141,7 +174,7 @@ export function InventoryPage({ currency, owner }: { currency?: string; owner: b
                     <StatusPill value={status} />
                   </td>
                   <td className="px-4 py-3.5 pr-5 text-right">
-                    <Link to={`/inventory/${row.id}`} className="text-xs font-medium text-[#F2F2ED] hover:underline">
+                    <Link to={`/inventory/${row.id}${filterSuffix}`} className="text-xs font-medium text-[#F2F2ED] hover:underline">
                       Inspect
                     </Link>
                   </td>
@@ -149,8 +182,29 @@ export function InventoryPage({ currency, owner }: { currency?: string; owner: b
               )
             })}
           </DataTable>
+        ))}
+        {productsQuery.hasNextPage && (
+          <div className="flex justify-center border-t border-white/8 p-4">
+            <Button loading={productsQuery.isFetchingNextPage} onClick={() => void productsQuery.fetchNextPage()}>
+              Load more products
+            </Button>
+          </div>
         )}
       </Card>
+      {owner && adding && (
+        <ProductFormModal
+          open
+          currency={currency}
+          onClose={() => setAdding(false)}
+          onSaved={async (product) => {
+            setAdding(false)
+            setSearch('')
+            queryClient.setQueryData(['product', String(product.id)], product)
+            navigate(`/inventory/${product.id}`)
+            await refreshStock(product.id)
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -158,10 +212,12 @@ export function InventoryPage({ currency, owner }: { currency?: string; owner: b
 function InventoryDetailPanel({
   product,
   owner,
+  closeTo,
   onUpdated,
 }: {
   product: Product
   owner: boolean
+  closeTo: string
   onUpdated: () => Promise<void>
 }) {
   const { push } = useToast()
@@ -172,6 +228,7 @@ function InventoryDetailPanel({
   const historyQuery = useQuery({
     queryKey: ['stock-history', product.id],
     queryFn: ({ signal }) => inventoryApi.stockHistory(product.id, signal),
+    refetchOnMount: 'always',
   })
 
   async function saveStock(e: FormEvent<HTMLFormElement>) {
@@ -207,7 +264,7 @@ function InventoryDetailPanel({
                 Adjust physical stock
               </Button>
             )}
-            <Link to="/inventory" aria-label="Close stock details" className="rounded-lg p-1.5 text-[#898989] hover:bg-white/8 hover:text-[#F2F2ED]">
+            <Link to={closeTo} aria-label="Close stock details" className="rounded-lg p-1.5 text-[#898989] hover:bg-white/8 hover:text-[#F2F2ED]">
               <X className="h-4 w-4" />
             </Link>
           </div>
@@ -267,7 +324,7 @@ function InventoryDetailPanel({
 
         <div>
           <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-[#898989]">
-            Transaction History (Incoming & Outgoing)
+            Stock movements and reservations
           </h3>
           {historyQuery.isLoading && !historyQuery.data && <LoadingState text="Loading stock movements…" />}
           {historyQuery.data && historyQuery.data.length === 0 ? (
@@ -275,25 +332,26 @@ function InventoryDetailPanel({
           ) : (
             <ul className="divide-y divide-white/6 rounded-xl border border-white/8 bg-[#000000] px-4">
               {historyQuery.data?.map((ev) => {
-                const incoming = ev.quantity_delta >= 0
+                const label = ev.kind === 'RESERVATION' ? 'Reserved for quotation'
+                  : ev.kind === 'RELEASE' ? 'Quotation reservation released'
+                    : formatLabel(ev.kind)
                 return (
                   <li key={ev.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
                     <div className="flex items-center gap-2.5">
                       <span
-                        className={`flex h-7 w-7 items-center justify-center rounded-lg ${
-                          incoming ? 'bg-[#F2F2ED]/15 text-[#F2F2ED]' : 'bg-[#F2F2ED]/15 text-[#F2F2ED]'
-                        }`}
+                        className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#F2F2ED]/15 text-[#F2F2ED]"
                       >
-                        {incoming ? <ArrowDownLeft className="h-4 w-4" /> : <ArrowUpRight className="h-4 w-4" />}
+                        {ev.quantity_delta >= 0 ? <ArrowDownLeft className="h-4 w-4" /> : <ArrowUpRight className="h-4 w-4" />}
                       </span>
                       <div>
                         <p className="font-medium text-[#F2F2ED]">
-                          {formatLabel(ev.kind)}{' '}
+                          {label}{' '}
                           <span className="font-mono-num text-[#F2F2ED]">
                             ({ev.quantity_delta > 0 ? `+${ev.quantity_delta}` : ev.quantity_delta})
                           </span>
                         </p>
                         <p className="text-[#898989]">{ev.note}</p>
+                        {ev.quotation_id && <Link to={`/quotations/${ev.quotation_id}`} className="hover:underline">View quotation</Link>}
                       </div>
                     </div>
                     <div className="text-right">

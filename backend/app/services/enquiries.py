@@ -61,69 +61,81 @@ def process_enquiry(shop: Shop, enquiry_id: int, message: str | None = None, *, 
         raise DomainError(409, 'quote_exists', 'A quotation already exists. Edit the quotation to update its items.')
     if enquiry.state != 'RECEIVED':
         audit(shop, 'PROCESSING_RETRIED', 'enquiry', enquiry.id, 'Enquiry processing was run again.')
-    if message is not None:
-        enquiry.reviewed_message = message if message != enquiry.message else None
+    reviewed_message = enquiry.reviewed_message if message is None else (
+        message if message != enquiry.message else None
+    )
     started = perf_counter()
-    source = enquiry.reviewed_message or enquiry.message
-    enquiry.items.clear()
-    enquiry.language = 'unknown'
-    enquiry.analysis_source = None
-    enquiry.analysis_summary = None
-    enquiry.processing_ms = None
-    enquiry.processing_error = None
+    source = reviewed_message or enquiry.message
     try:
         result = extract_enquiry(source, shop.business.preferred_language, provider=provider)
     except DomainError as error:
-        enquiry.state = 'FAILED'
+        if not enquiry.items:
+            enquiry.state = 'FAILED'
+            enquiry.reviewed_message = reviewed_message
+            enquiry.language = 'unknown'
+            enquiry.analysis_source = None
+            enquiry.analysis_summary = None
+            enquiry.processing_ms = None
         enquiry.processing_error = error.message
         audit(shop, 'PROCESSING_FAILED', 'enquiry', enquiry.id, error.message, system=True)
         raise
     items = result.items
-    enquiry.language = result.language
-    enquiry.analysis_source = result.source
     if not items or len(items) > 30:
-        enquiry.state = 'FAILED'
+        if not enquiry.items:
+            enquiry.state = 'FAILED'
+            enquiry.reviewed_message = reviewed_message
+            enquiry.language = result.language
+            enquiry.analysis_source = result.source
+            enquiry.analysis_summary = None
+            enquiry.processing_ms = max(1, round((perf_counter() - started) * 1000))
         enquiry.processing_error = 'No usable product lines were extracted. Review the message or add catalogue items manually.'
         audit(shop, 'PROCESSING_FAILED', 'enquiry', enquiry.id, enquiry.processing_error, system=True)
-    else:
-        retrieval_notice = None
-        try:
-            requests = list(dict.fromkeys(item.requested for item in items)) if result.source != 'mock' else []
-            vectors = semantic_scores(shop, requests)
-        except DomainError as error:
-            vectors = {}
-            retrieval_notice = error.message
-            audit(shop, 'SEMANTIC_SEARCH_UNAVAILABLE', 'enquiry', enquiry.id, retrieval_notice, system=True)
-        source_words = set(normalize(source).split())
-        captured_qualifiers = set().union(*(product_qualifiers(item.requested) for item in items))
-        omitted_qualifiers = product_qualifiers(source) - captured_qualifiers
-        audit(shop, 'EXTRACTION_COMPLETED', 'enquiry', enquiry.id,
-              f'Extracted {len(items)} requested item(s) using {result.source}.', system=True)
-        for parsed in items:
-            candidates, match, reason = retrieve_catalogue(shop, parsed.requested, vectors.get(parsed.requested, {}))
-            if match and parsed.unit:
-                catalogue_unit = get_product(shop, match['product_id']).unit
-                if catalogue_unit != parsed.unit:
-                    reason = f'Request uses {parsed.unit}; catalogue sells by {catalogue_unit}. Confirm the product and quantity.'
-                    match = None
-            if match and omitted_qualifiers:
-                reason = 'The extraction omitted a size or rating from the customer message. Confirm the product and quantity.'
+        return enquiry
+
+    enquiry.items.clear()
+    enquiry.reviewed_message = reviewed_message
+    enquiry.language = result.language
+    enquiry.analysis_source = result.source
+    enquiry.analysis_summary = None
+    enquiry.processing_error = None
+    retrieval_notice = None
+    try:
+        requests = list(dict.fromkeys(item.requested for item in items)) if result.source != 'mock' else []
+        vectors = semantic_scores(shop, requests)
+    except DomainError as error:
+        vectors = {}
+        retrieval_notice = error.message
+        audit(shop, 'SEMANTIC_SEARCH_UNAVAILABLE', 'enquiry', enquiry.id, retrieval_notice, system=True)
+    source_words = set(normalize(source).split())
+    captured_qualifiers = set().union(*(product_qualifiers(item.requested) for item in items))
+    omitted_qualifiers = product_qualifiers(source) - captured_qualifiers
+    audit(shop, 'EXTRACTION_COMPLETED', 'enquiry', enquiry.id,
+          f'Extracted {len(items)} requested item(s) using {result.source}.', system=True)
+    for parsed in items:
+        candidates, match, reason = retrieve_catalogue(shop, parsed.requested, vectors.get(parsed.requested, {}))
+        if match and parsed.unit:
+            catalogue_unit = get_product(shop, match['product_id']).unit
+            if catalogue_unit != parsed.unit:
+                reason = f'Request uses {parsed.unit}; catalogue sells by {catalogue_unit}. Confirm the product and quantity.'
                 match = None
-            if match and result.source != 'mock' and not set(normalize(parsed.requested).split()) <= source_words:
-                reason = 'The suggested product wording differs from the customer’s message. Confirm the intended item.'
-                match = None
-            entry = EnquiryItem(requested=parsed.requested, quantity=parsed.quantity, candidates=candidates,
-                               reason=reason if parsed.quantity else f'{reason} Confirm the quantity.')
-            if match:
-                entry.product_id = match['product_id']
-                entry.method = match['method']
-                entry.confidence = Decimal(str(match['confidence']))
-                audit(shop, 'PRODUCT_MATCHED', 'enquiry', enquiry.id,
-                      f'{parsed.requested} matched {match["sku"]} via {entry.method}.', system=True)
-            enquiry.items.append(entry)
-        update_state(shop, enquiry)
-        if retrieval_notice:
-            enquiry.analysis_summary = f'{enquiry.analysis_summary} {retrieval_notice}'
+        if match and omitted_qualifiers:
+            reason = 'The extraction omitted a size or rating from the customer message. Confirm the product and quantity.'
+            match = None
+        if match and result.source != 'mock' and not set(normalize(parsed.requested).split()) <= source_words:
+            reason = 'The suggested product wording differs from the customer’s message. Confirm the intended item.'
+            match = None
+        entry = EnquiryItem(requested=parsed.requested, quantity=parsed.quantity, candidates=candidates,
+                           reason=reason if parsed.quantity else f'{reason} Confirm the quantity.')
+        if match:
+            entry.product_id = match['product_id']
+            entry.method = match['method']
+            entry.confidence = Decimal(str(match['confidence']))
+            audit(shop, 'PRODUCT_MATCHED', 'enquiry', enquiry.id,
+                  f'{parsed.requested} matched {match["sku"]} via {entry.method}.', system=True)
+        enquiry.items.append(entry)
+    update_state(shop, enquiry)
+    if retrieval_notice:
+        enquiry.analysis_summary = f'{enquiry.analysis_summary} {retrieval_notice}'
     enquiry.processing_ms = max(1, round((perf_counter() - started) * 1000))
     shop.db.flush()
     return enquiry

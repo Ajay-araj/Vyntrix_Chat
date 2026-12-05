@@ -28,7 +28,20 @@ def list_products(shop: Shop, search: str, category: str, low: bool, active: boo
         query = query.where(Product.active == active)
     if low:
         query = query.where(Product.on_hand - Product.reserved <= Product.min_stock, Product.active.is_(True))
-    return list(shop.db.scalars(query.options(selectinload(Product.aliases)).order_by(Product.category, Product.name)))
+    return list(shop.db.scalars(query.options(selectinload(Product.aliases))
+                                .order_by(Product.category, Product.name, Product.id)))
+
+
+def inventory_summary(shop: Shop) -> dict[str, int]:
+    available = Product.on_hand - Product.reserved
+    active = Product.active.is_(True)
+    return dict(shop.db.execute(select(
+        func.count().label('total_products'),
+        func.count().filter(active).label('active_products'),
+        func.count().filter(Product.reserved > 0).label('reserved_products'),
+        func.count().filter(active, available > 0, available <= Product.min_stock).label('low_stock_products'),
+        func.count().filter(active, available == 0).label('out_of_stock_products'),
+    ).where(Product.business_id == shop.business_id)).mappings().one())
 
 
 def inventory_event(shop, product, kind, delta, note, quote=None):

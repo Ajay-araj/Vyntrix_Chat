@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { ApiError } from '../../api/client'
 import type { Business, Enquiry, EnquiryItem, Product } from '../../api/client'
 import { customersApi } from '../../api/customers.api'
 import { enquiriesApi } from '../../api/enquiries.api'
@@ -39,6 +40,7 @@ export function EnquiriesPage({ business, owner }: { business?: Business; owner:
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [customerId, setCustomerId] = useState('')
   const [busy, setBusy] = useState(false)
+  const [analysingId, setAnalysingId] = useState<number | null>(null)
   const [error, setError] = useState<unknown>()
 
   const newEnquiry = params.get('new') === '1'
@@ -47,6 +49,11 @@ export function EnquiriesPage({ business, owner }: { business?: Business; owner:
   const enquiriesQuery = useQuery({
     queryKey: ['enquiries'],
     queryFn: ({ signal }) => enquiriesApi.list(signal),
+  })
+  const detailQuery = useQuery({
+    queryKey: ['enquiry', id],
+    queryFn: ({ signal }) => enquiriesApi.get(id!, signal),
+    enabled: Boolean(id) && !newEnquiry,
   })
 
   const catalogueQuery = useQuery({
@@ -61,10 +68,11 @@ export function EnquiriesPage({ business, owner }: { business?: Business; owner:
   })
 
   const list = enquiriesQuery.data ?? []
+  const searchTerm = search.trim().toLowerCase()
   const filtered = list.filter((item) => {
     const matchesSearch = `${item.customer.name} ${item.message} ${item.reference}`
       .toLowerCase()
-      .includes(search.toLowerCase())
+      .includes(searchTerm)
     if (!matchesSearch) return false
     if (statusFilter === 'ALL') return true
     if (statusFilter === 'PENDING') return item.state === 'RECEIVED' || item.state === 'NEEDS_CLARIFICATION'
@@ -72,19 +80,38 @@ export function EnquiriesPage({ business, owner }: { business?: Business; owner:
     return item.state === statusFilter
   })
 
-  const selected = id ? list.find((item) => item.id === Number(id)) : filtered[0] ?? list[0]
+  const selected = id
+    ? detailQuery.isError ? undefined : detailQuery.data ?? list.find((item) => item.id === Number(id))
+    : filtered[0]
+  const emptyInbox = Boolean(enquiriesQuery.data && !list.length)
+  const detailNotFound = detailQuery.error instanceof ApiError && detailQuery.error.status === 404
 
   async function refresh() {
-    await queryClient.invalidateQueries({ queryKey: ['enquiries'] })
-    await queryClient.invalidateQueries({ queryKey: ['dashboard'] })
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['enquiries'] }),
+      queryClient.invalidateQueries({ queryKey: ['enquiry'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+    ])
+  }
+
+  function openNewEnquiry() {
+    setError(undefined)
+    setCustomerId('')
+    navigate('/enquiries?new=1')
+  }
+
+  function clearFilters() {
+    setSearch('')
+    setStatusFilter('ALL')
   }
 
   async function createEnquiry(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
+    if (busy || analysingId !== null) return
     const data = new FormData(e.currentTarget)
     setBusy(true)
     setError(undefined)
-    let created: Enquiry | undefined
+    let created: Enquiry
     try {
       const payload = customerId
         ? { customer_id: Number(customerId), message: String(data.get('message')) }
@@ -94,16 +121,33 @@ export function EnquiriesPage({ business, owner }: { business?: Business; owner:
             message: String(data.get('message')),
           }
       created = await enquiriesApi.create(payload)
-      if (!analysisUnavailable) {
-        await enquiriesApi.process(created.id)
-      }
-      push({ variant: 'success', title: 'Enquiry logged' })
     } catch (err) {
       setError(err)
+      return
     } finally {
-      await refresh()
-      if (created) navigate(`/enquiries/${created.id}`)
       setBusy(false)
+    }
+
+    queryClient.setQueryData<Enquiry[]>(['enquiries'], (current) =>
+      [created, ...(current ?? []).filter((entry) => entry.id !== created.id)],
+    )
+    queryClient.setQueryData(['enquiry', String(created.id)], created)
+    clearFilters()
+    if (!analysisUnavailable) setAnalysingId(created.id)
+    navigate(`/enquiries/${created.id}`)
+    push({ variant: 'success', title: 'Enquiry saved' })
+    void queryClient.invalidateQueries({ queryKey: ['customers'] })
+
+    try {
+      if (!analysisUnavailable) {
+        const result = await enquiriesApi.process(created.id)
+        queryClient.setQueryData(['enquiry', String(created.id)], result)
+      }
+    } catch {
+      push({ variant: 'warning', title: 'Enquiry saved, but analysis could not finish' })
+    } finally {
+      setAnalysingId(null)
+      await refresh()
     }
   }
 
@@ -116,11 +160,8 @@ export function EnquiriesPage({ business, owner }: { business?: Business; owner:
           <Button
             variant="primary"
             icon={<Plus className="h-4 w-4" />}
-            onClick={() => {
-              setError(undefined)
-              setCustomerId('')
-              setParams({ new: '1' })
-            }}
+            disabled={busy || analysingId !== null || newEnquiry}
+            onClick={openNewEnquiry}
           >
             New enquiry
           </Button>
@@ -168,7 +209,13 @@ export function EnquiriesPage({ business, owner }: { business?: Business; owner:
           {enquiriesQuery.isLoading && !enquiriesQuery.data && <LoadingState text="Loading enquiries…" />}
 
           {enquiriesQuery.data && filtered.length === 0 ? (
-            <EmptyState title="No matching enquiries" />
+            <EmptyState
+              title={emptyInbox ? 'No enquiries yet' : 'No enquiries match these filters'}
+              description={emptyInbox ? 'New customer requests will appear here.' : undefined}
+              action={!emptyInbox && (
+                <Button variant="ghost" size="sm" onClick={clearFilters}>Clear filters</Button>
+              )}
+            />
           ) : (
             <ul className="max-h-[68vh] divide-y divide-white/6 overflow-y-auto">
               {filtered.map((item) => {
@@ -274,15 +321,25 @@ export function EnquiriesPage({ business, owner }: { business?: Business; owner:
               catalogueLoading={catalogueQuery.isPending}
               onCatalogueRetry={() => void catalogueQuery.refetch()}
               currency={business?.currency}
+              analysisInProgress={analysingId === selected.id}
               analysisUnavailable={analysisUnavailable}
               owner={owner}
               onUpdate={refresh}
             />
+          ) : (id ? detailQuery.isPending : enquiriesQuery.isPending) ? (
+            <Card><LoadingState text={id ? 'Loading enquiry…' : 'Loading enquiries…'} /></Card>
+          ) : id && detailQuery.error && !detailNotFound ? (
+            <Card><CardBody><ErrorNotice error={detailQuery.error} retry={() => detailQuery.refetch()} /></CardBody></Card>
           ) : (
             <Card>
               <EmptyState
-                title={id && enquiriesQuery.data ? 'Enquiry not found' : 'Select an enquiry'}
-                description="Choose an enquiry from the inbox or create a new customer request."
+                title={detailNotFound ? 'Enquiry not found' : emptyInbox ? 'Create your first enquiry' : 'Select an enquiry'}
+                description={emptyInbox
+                  ? 'Enter a customer request to review items and draft a quotation.'
+                  : 'Choose an enquiry from the inbox or create a new customer request.'}
+                action={emptyInbox && !detailNotFound && (
+                  <Button variant="primary" size="sm" onClick={openNewEnquiry}>New enquiry</Button>
+                )}
               />
             </Card>
           )}
@@ -299,6 +356,7 @@ function EnquiryDetail({
   catalogueLoading,
   onCatalogueRetry,
   currency,
+  analysisInProgress,
   analysisUnavailable,
   owner,
   onUpdate,
@@ -309,6 +367,7 @@ function EnquiryDetail({
   catalogueLoading: boolean
   onCatalogueRetry: () => void
   currency?: string
+  analysisInProgress: boolean
   analysisUnavailable: boolean
   owner: boolean
   onUpdate: () => Promise<void>
@@ -324,6 +383,7 @@ function EnquiryDetail({
   const [messageText, setMessageText] = useState(record.reviewed_message ?? record.message)
 
   async function runAction(action: 'process' | 'quotation', revisedMessage?: string) {
+    if (busy || analysisInProgress || (action === 'process' && analysisUnavailable)) return
     setBusy(true)
     setError(undefined)
     try {
@@ -332,10 +392,10 @@ function EnquiryDetail({
         await onUpdate()
         navigate(`/quotations/${quote.id}`)
       } else {
-        await enquiriesApi.process(record.id, revisedMessage)
+        const analysed = await enquiriesApi.process(record.id, revisedMessage)
         setEditingMessage(false)
         await onUpdate()
-        push({ variant: 'success', title: 'Enquiry analysed' })
+        if (!analysed.processing_error) push({ variant: 'success', title: 'Enquiry analysed' })
       }
     } catch (err) {
       setError(err)
@@ -358,6 +418,10 @@ function EnquiryDetail({
         action={<StatusPill value={record.state} />}
       />
       <CardBody className="space-y-5">
+        {analysisInProgress && <p role="status" className="text-sm text-[#898989]">Enquiry saved. Analysing the request…</p>}
+        {analysisUnavailable && !record.quotation && !analysisInProgress && (
+          <p className="text-sm text-[#898989]">AI analysis is unavailable. You can still add catalogue items manually.</p>
+        )}
         {/* Timeline Messages */}
         <div className="space-y-3">
           <div className="rounded-2xl border border-white/8 bg-[#000000] p-4">
@@ -416,7 +480,7 @@ function EnquiryDetail({
                   item={item}
                   enquiryId={record.id}
                   products={products}
-                  locked={Boolean(record.quotation)}
+                  locked={Boolean(record.quotation) || analysisInProgress}
                   currency={currency}
                   owner={owner}
                   onUpdate={onUpdate}
@@ -510,16 +574,18 @@ function EnquiryDetail({
                 <Button
                   variant="primary"
                   loading={busy}
+                  disabled={analysisInProgress}
                   icon={<ClipboardList className="h-4 w-4" />}
                   onClick={() => void runAction('quotation')}
                 >
                   Draft quotation
                 </Button>
               )}
-              {(record.state === 'RECEIVED' || record.state === 'FAILED') && (
+              {!analysisUnavailable && (record.state === 'RECEIVED' || record.state === 'FAILED') && (
                 <Button
                   variant="secondary"
                   loading={busy}
+                  disabled={analysisInProgress}
                   icon={<RotateCcw className="h-4 w-4" />}
                   onClick={() => void runAction('process')}
                 >
@@ -529,15 +595,15 @@ function EnquiryDetail({
               {!addingManual && (
                 <Button
                   variant="outline"
-                  disabled={busy}
+                  disabled={busy || analysisInProgress}
                   icon={<Plus className="h-4 w-4" />}
                   onClick={() => setAddingManual(true)}
                 >
                   Add item manually
                 </Button>
               )}
-              {!editingMessage && (
-                <Button variant="ghost" disabled={busy} onClick={() => setEditingMessage(true)}>
+              {!editingMessage && !analysisUnavailable && (
+                <Button variant="ghost" disabled={busy || analysisInProgress} onClick={() => setEditingMessage(true)}>
                   Edit & re-analyse
                 </Button>
               )}

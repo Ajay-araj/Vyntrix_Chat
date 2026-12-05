@@ -43,7 +43,7 @@ Customer signup starts a session using the same cookie as business signup. Custo
 | Endpoint | Method | Auth | Role | Request / Query | Response | Frontend Page | Status |
 |---|---|---|---|---|---|---|---|
 | `/api/v1/dashboard` | `GET` | Yes | Owner, Staff | — | `DashboardView` (totals, `low_stock[]`, `recent_activity[]`, `enquiry_statuses`, `quotation_statuses`, processing metrics) | Dashboard, Topbar Alerts | Live |
-| `/api/v1/audit` | `GET` | Yes | Owner, Staff | `?limit=200&action=...` | `AuditView[]` | Activity Log | Live |
+| `/api/v1/audit` | `GET` | Yes | Owner, Staff | `?limit=50&offset=0&action=...` | `AuditView[]` | Activity Log | Live |
 | `/api/v1/audit/actions` | `GET` | Yes | Owner, Staff | — | `string[]` | Activity Log filter | Live |
 
 ---
@@ -53,6 +53,7 @@ Customer signup starts a session using the same cookie as business signup. Custo
 | Endpoint | Method | Auth | Role | Request / Query | Response | Frontend Page | Status |
 |---|---|---|---|---|---|---|---|
 | `/api/v1/products` | `GET` | Yes | Owner, Staff | `?search=&category=&low=true&active=true` | `ProductView[]` | Catalogue, Inventory, Enquiries | Live |
+| `/api/v1/inventory/summary` | `GET` | Yes | Owner, Staff | — | Workspace product, reservation, low-stock, and out-of-stock counts | Inventory | Live |
 | `/api/v1/products/{id}` | `GET` | Yes | Owner, Staff | — | `ProductView` | Catalogue Detail, Inventory Detail | Live |
 | `/api/v1/products/categories` | `GET` | Yes | Owner, Staff | — | `string[]` | Catalogue filter | Live |
 | `/api/v1/products` | `POST` | Yes | Owner | `ProductCreate` | `ProductView` | Catalogue Add Modal | Live |
@@ -113,7 +114,8 @@ Customer signup starts a session using the same cookie as business signup. Custo
 |---|---|---|---|---|---|---|---|
 | `/api/v1/follow-ups` | `GET` | Yes | Owner, Staff | — | `FollowUpView[]` | Follow-ups, Dashboard | Live |
 | `/api/v1/follow-ups` | `POST` | Yes | Owner, Staff | `FollowUpCreate` | `FollowUpView` | Follow-ups | Live |
-| `/api/v1/follow-ups/{id}` | `PATCH` | Yes | Owner, Staff | `FollowUpEdit` | `FollowUpView` | Follow-ups | Live |
+| `/api/v1/follow-ups/{id}` | `GET` | Yes | Owner, Staff | — | `FollowUpView` | Follow-ups, Activity Log | Live |
+| `/api/v1/follow-ups/{id}` | `PATCH` | Yes | Owner, Staff | `FollowUpEdit`, including an optional `due_date` | `FollowUpView` | Follow-ups | Live |
 | `/api/v1/follow-ups/{id}/preview` | `GET` | Yes | Owner, Staff | — | `{ "simulated": true, "message": string }` | Follow-ups | Live |
 | `/api/v1/business` | `GET` | Yes | Owner, Staff | — | `BusinessView` | AppShell, Settings | Live |
 | `/api/v1/business` | `PUT` | Yes | Owner | `BusinessUpdate` (plus optional `gst_number`) | `BusinessView` | Settings | Live |

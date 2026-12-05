@@ -177,9 +177,19 @@ export function AiChatPage({ account }: { account: Account }) {
         response.message,
         response.assistant_message,
       ])
+      const changedWorkspaceRecords = response.assistant_message.structured?.some(
+        (block) => block.type === 'enquiry_summary' || block.type === 'quotation_preview',
+      )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['chat-threads'] }),
         queryClient.invalidateQueries({ queryKey: ['chat-thread', response.thread_id] }),
+        ...(changedWorkspaceRecords ? [
+          queryClient.invalidateQueries({ queryKey: ['enquiries'] }),
+          queryClient.invalidateQueries({ queryKey: ['enquiry'] }),
+          queryClient.invalidateQueries({ queryKey: ['quotations'] }),
+          queryClient.invalidateQueries({ queryKey: ['customers'] }),
+          queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+        ] : []),
       ])
     } catch (err) {
       setLocalMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id))

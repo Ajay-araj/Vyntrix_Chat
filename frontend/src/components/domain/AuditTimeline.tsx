@@ -9,6 +9,7 @@ const routeMap: Record<string, string> = {
   enquiry: '/enquiries/',
   product: '/inventory/',
   customer: '/customers/',
+  follow_up: '/follow-ups?followUp=',
 }
 
 export function AuditTimeline({ events }: { events: AuditEvent[] }) {

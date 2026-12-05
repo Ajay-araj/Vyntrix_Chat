@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, Header, Query, Response, UploadFile
-from sqlalchemy import select, text
+from sqlalchemy import case, select, text
 
 from app.account_routes import router as account_router
 from app.chat_routes import router as chat_router
@@ -12,7 +12,7 @@ from app.schemas import (
     AgentChatRequest, AgentChatResponse, AliasInput, AuditView, BusinessUpdate, BusinessView, CatalogueMatches,
     CatalogueQuery, ConversationCreate, ConversationDetailView, ConversationView, CustomerInput, CustomerView,
     DashboardView, EmbeddingStatus, EnquiryCreate, EnquiryReprocess, EnquiryView, ErrorView, FollowUpCreate,
-    FollowUpEdit, FollowUpView, IdentifyLanguageRequest, IdentifyLanguageResponse, InventoryEvent,
+    FollowUpEdit, FollowUpView, IdentifyLanguageRequest, IdentifyLanguageResponse, InventoryEvent, InventorySummary,
     KnowledgeDocumentView, KnowledgeSearchRequest, KnowledgeSearchResponse, ManualItem, MessagePreview,
     ProductCreate, ProductEdit, ProductView, QuoteDecision, QuoteEdit, QuoteView, ResolveItem, StockAdjust,
     SttResponse, TranslateRequest, TranslateResponse, TtsRequest, TtsResponse, VoiceLanguagesResponse,
@@ -30,7 +30,7 @@ from app.services.conversations import (
 from app.services.customers import deactivate_customer, get_customer, list_customers, save_customer
 from app.services.embeddings import embedding_status, rebuild_embeddings
 from app.services.enquiries import add_manual_item, create_enquiry, get_enquiry, process_enquiry, remove_item, resolve_item
-from app.services.inventory import (add_product_alias, adjust_stock, deactivate_product, get_product, list_products,
+from app.services.inventory import (add_product_alias, adjust_stock, deactivate_product, get_product, inventory_summary, list_products,
                                     product_categories, remove_product_alias, save_product)
 from app.services.pdf import PREVIEW_LABELS, prepare_pdf, render_pdf
 from app.services.quotations import approve_quote, edit_quote, get_quote, make_quote, reject_quote, verify_version
@@ -183,6 +183,11 @@ def draft(enquiry_id: int, shop: CurrentShop):
     record = make_quote(shop, enquiry_id)
     shop.db.commit()
     return record
+
+
+@router.get('/inventory/summary', tags=['Inventory'], response_model=InventorySummary)
+def get_inventory_summary(shop: CurrentShop):
+    return inventory_summary(shop)
 
 
 @router.get('/products', tags=['Inventory'], response_model=list[ProductView])
@@ -350,7 +355,8 @@ def pdf(quote_id: int, shop: CurrentShop, preview: Literal['draft', 'rejected'] 
 @router.get('/follow-ups', tags=['Follow-ups'], response_model=list[FollowUpView])
 def follow_ups(shop: CurrentShop, response: Response, limit: Annotated[int, Query(ge=1, le=500)] = 200,
                offset: Annotated[int, Query(ge=0)] = 0):
-    rows = list(shop.db.scalars(follow_up_query(shop).order_by(FollowUp.due_date, FollowUp.id.desc())))
+    pending_first = case((FollowUp.status == 'PENDING', 0), else_=1)
+    rows = list(shop.db.scalars(follow_up_query(shop).order_by(pending_first, FollowUp.due_date, FollowUp.id.desc())))
     return paginate_rows(rows, response, limit, offset)
 
 
@@ -359,6 +365,11 @@ def add_follow_up(shop: CurrentShop, payload: FollowUpCreate):
     record = create_follow_up(shop, payload)
     shop.db.commit()
     return record
+
+
+@router.get('/follow-ups/{follow_id}', tags=['Follow-ups'], response_model=FollowUpView)
+def follow_up_detail(follow_id: int, shop: CurrentShop):
+    return get_follow_up(shop, follow_id)
 
 
 @router.patch('/follow-ups/{follow_id}', tags=['Follow-ups'], response_model=FollowUpView)
@@ -378,8 +389,9 @@ def preview(follow_id: int, shop: CurrentShop) -> MessagePreview:
 
 @router.get('/audit', tags=['Activity'], response_model=list[AuditView])
 def audit_log(shop: CurrentShop, limit: Annotated[int, Query(ge=1, le=200)] = 100,
-              action: Annotated[str | None, Query(max_length=48)] = None):
-    return list_audit(shop, limit, action)
+              action: Annotated[str | None, Query(max_length=48)] = None,
+              offset: Annotated[int, Query(ge=0)] = 0):
+    return list_audit(shop, limit, action, offset=offset)
 
 
 @router.get('/audit/actions', tags=['Activity'], response_model=list[str])

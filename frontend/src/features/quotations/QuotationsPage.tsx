@@ -29,6 +29,11 @@ export function QuotationsPage({ business, owner }: { business?: Business; owner
     queryKey: ['quotations'],
     queryFn: ({ signal }) => quotationsApi.list(signal),
   })
+  const detailQuery = useQuery({
+    queryKey: ['quotation', id],
+    queryFn: ({ signal }) => quotationsApi.get(id!, signal),
+    enabled: Boolean(id),
+  })
 
   const catalogueQuery = useQuery({
     queryKey: ['products', 'active'],
@@ -37,13 +42,21 @@ export function QuotationsPage({ business, owner }: { business?: Business; owner
 
   const allQuotes = quotesQuery.data ?? []
   const records = allQuotes.filter((q) => !statusFilter || q.status === statusFilter)
-  const selected = id ? allQuotes.find((q) => q.id === Number(id)) : records[0]
+  const selected = id
+    ? detailQuery.isError ? undefined : detailQuery.data ?? allQuotes.find((q) => q.id === Number(id))
+    : records[0]
 
   async function reload() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['quotations'] }),
+      queryClient.invalidateQueries({ queryKey: ['quotation'] }),
+      queryClient.invalidateQueries({ queryKey: ['enquiries'] }),
+      queryClient.invalidateQueries({ queryKey: ['enquiry'] }),
       queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
       queryClient.invalidateQueries({ queryKey: ['products'] }),
+      queryClient.invalidateQueries({ queryKey: ['inventory-summary'] }),
+      queryClient.invalidateQueries({ queryKey: ['follow-ups'] }),
+      queryClient.invalidateQueries({ queryKey: ['follow-up'] }),
     ])
   }
 
@@ -70,6 +83,7 @@ export function QuotationsPage({ business, owner }: { business?: Business; owner
       />
 
       <ErrorNotice error={quotesQuery.error} retry={() => quotesQuery.refetch()} />
+      {id && <ErrorNotice error={detailQuery.error} retry={() => detailQuery.refetch()} />}
 
       <div className="grid items-start gap-6 lg:grid-cols-12">
         <Card className="lg:col-span-4">
@@ -119,6 +133,8 @@ export function QuotationsPage({ business, owner }: { business?: Business; owner
               owner={owner}
               onReload={reload}
             />
+          ) : id && detailQuery.isPending ? (
+            <Card><LoadingState text="Loading quotation…" /></Card>
           ) : (
             <Card>
               <EmptyState

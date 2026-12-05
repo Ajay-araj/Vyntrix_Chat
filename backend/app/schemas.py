@@ -235,6 +235,14 @@ class ProductView(ProductRef):
     aliases: list[AliasView]
 
 
+class InventorySummary(BaseModel):
+    total_products: int
+    active_products: int
+    reserved_products: int
+    low_stock_products: int
+    out_of_stock_products: int
+
+
 class StockAdjust(Input):
     on_hand: Annotated[int, Field(strict=True, ge=0, le=1_000_000)]
     note: Annotated[str, Field(min_length=2, max_length=300)]
@@ -319,6 +327,7 @@ class FollowUpCreate(Input):
 class FollowUpEdit(Input):
     status: Literal['PENDING', 'COMPLETED', 'CANCELLED']
     notes: str = Field(max_length=500)
+    due_date: date | None = None
 
 
 class MessagePreview(BaseModel):

@@ -75,6 +75,7 @@ export function CataloguePage({ currency, owner }: { currency?: string; owner: b
   async function invalidateAll() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['products'] }),
+      queryClient.invalidateQueries({ queryKey: ['inventory-summary'] }),
       queryClient.invalidateQueries({ queryKey: ['product-categories'] }),
       id ? queryClient.invalidateQueries({ queryKey: ['product', id] }) : Promise.resolve(),
     ])

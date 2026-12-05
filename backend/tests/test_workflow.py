@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from io import BytesIO
 from threading import Barrier
 
@@ -6,6 +7,7 @@ from pypdf import PdfReader
 from sqlalchemy import select
 
 from app.models import FollowUp, Product, StockReservation
+from app.services.common import shop_today
 
 
 API = '/api/v1'
@@ -30,6 +32,50 @@ def draft(client, entry_id):
 def approve(client, quote, key):
     return client.post(f'{API}/quotations/{quote["id"]}/approve', json={'version': quote['version']},
                        headers={'Idempotency-Key': key})
+
+
+def test_inventory_summary_follow_up_reschedule_and_audit_paging(client_db):
+    client, _ = client_db
+    summary_url = API + '/inventory/summary'
+    baseline = client.get(summary_url).json()
+    created = client.post(API + '/products', json={
+        'name': 'Ledger Test Product', 'sku': 'LEDGER-TEST', 'category': 'Test',
+        'unit': 'piece', 'description': 'A product for inventory verification.',
+        'unit_price': '12.00', 'tax_percent': 0, 'min_stock': 10, 'on_hand': 0, 'active': True,
+    })
+    assert created.status_code == 201
+    product_id = created.json()['id']
+    product_url = f'{API}/products/{product_id}'
+    assert client.get(summary_url).json()['out_of_stock_products'] == baseline['out_of_stock_products'] + 1
+    adjusted = client.patch(product_url + '/stock', json={'on_hand': 8, 'note': 'Received stock'})
+    assert adjusted.status_code == 200 and adjusted.json()['available'] == 8
+    assert client.get(summary_url).json()['low_stock_products'] == baseline['low_stock_products'] + 1
+
+    enquiry = client.post(API + '/enquiries', json={'customer_name': 'Ledger Test Customer', 'message': 'Need three units.'})
+    assert enquiry.status_code == 201
+    entry_id = enquiry.json()['id']
+    assert client.post(f'{API}/enquiries/{entry_id}/items', json={'product_id': product_id, 'quantity': 3}).status_code == 201
+    quote = draft(client, entry_id)
+    assert approve(client, quote, 'ledger-verification').status_code == 200
+    stock = client.get(product_url).json()
+    assert (stock['on_hand'], stock['reserved'], stock['available']) == (8, 3, 5)
+    assert client.get(summary_url).json()['reserved_products'] == baseline['reserved_products'] + 1
+    history = client.get(product_url + '/stock-history').json()
+    assert [event['kind'] for event in history] == ['RESERVATION', 'ADJUSTMENT', 'OPENING']
+
+    follow_up = next(row for row in client.get(API + '/follow-ups').json() if row['quotation_id'] == quote['id'])
+    follow_up_url = f'{API}/follow-ups/{follow_up["id"]}'
+    assert client.get(follow_up_url).json() == follow_up
+    due_date = (shop_today() + timedelta(days=9)).isoformat()
+    for notes in ['Check availability', 'Confirmed with customer']:
+        saved = client.patch(follow_up_url, json={'status': 'PENDING', 'notes': notes, 'due_date': due_date})
+        assert saved.status_code == 200 and saved.json()['due_date'] == due_date
+    saved = client.get(follow_up_url).json()
+    assert saved['notes'] == 'Confirmed with customer'
+    first = client.get(API + '/audit?action=FOLLOW_UP_UPDATED&limit=1&offset=0').json()[0]
+    second = client.get(API + '/audit?action=FOLLOW_UP_UPDATED&limit=1&offset=1').json()[0]
+    assert first['id'] != second['id']
+    assert first['record_id'] == second['record_id'] == follow_up['id']
 
 
 def test_pending_and_rejected_pdf_copies_do_not_approve_quotation(client_db):
@@ -222,6 +268,44 @@ def test_unavailable_ai_persists_error_and_allows_manual_items(client_db, monkey
     quote = draft(client, entry['id'])
     assert quote['currency'] == client.get(API + '/business').json()['currency']
     assert quote['total'] == '1497.60'
+
+
+def test_failed_reanalysis_preserves_saved_enquiry_items(client_db, monkeypatch):
+    from app.services import enquiries
+    from app.services.common import DomainError
+    from app.services.extraction import Extraction
+
+    client, _ = client_db
+    entry = submit(client, 'I need 2 bags of cement.')
+    path = f'{API}/enquiries/{entry["id"]}'
+    item = entry['items'][0]
+    confirmed = client.patch(path + f'/items/{item["id"]}', json={
+        'product_id': item['product']['id'],
+        'quantity': 4,
+    })
+    assert confirmed.status_code == 200
+    original = client.get(path).json()
+    assert original['items'][0]['method'] == 'owner'
+
+    def analysis_unavailable(*_args, **_kwargs):
+        raise DomainError(503, 'ai_unavailable', 'Analysis unavailable.')
+
+    monkeypatch.setattr(enquiries, 'extract_enquiry', analysis_unavailable)
+    assert client.post(path + '/process', json={'message': 'Change to 9 bags of cement.'}).status_code == 503
+    saved = client.get(path).json()
+    assert saved['state'] == 'MATCHED'
+    assert saved['items'] == original['items']
+    assert saved['reviewed_message'] == original['reviewed_message']
+    assert saved['processing_error'] == 'Analysis unavailable.'
+
+    monkeypatch.setattr(enquiries, 'extract_enquiry', lambda *_args, **_kwargs: Extraction('en', [], 'mock'))
+    result = client.post(path + '/process', json={'message': 'Try a different request.'})
+    assert result.status_code == 200
+    saved = result.json()
+    assert saved['state'] == 'MATCHED'
+    assert saved['items'] == original['items']
+    assert saved['reviewed_message'] == original['reviewed_message']
+    assert 'No usable product lines' in saved['processing_error']
 
 
 def test_reviewed_message_preserves_original_and_conflicting_units_require_review(client_db):
