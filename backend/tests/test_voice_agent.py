@@ -1,5 +1,7 @@
 import base64
+import wave
 from decimal import Decimal
+from io import BytesIO
 from types import SimpleNamespace
 
 import httpx
@@ -364,6 +366,24 @@ def test_recording_transcription_retries_with_language_detection(client_db, monk
         assert silent.status_code == 422
         assert silent.json()['error']['code'] == 'no_speech_detected'
         assert calls[offset:] == expected
+
+
+def test_silent_pcm_recording_does_not_call_sarvam(client_db, monkeypatch):
+    client, _ = client_db
+    clip = BytesIO()
+    with wave.open(clip, 'wb') as wav:
+        wav.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+        wav.writeframes(bytes(32000))
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail('Silent input must be rejected before calling Sarvam.')
+
+    monkeypatch.setenv('SARVAM_API_KEY', 'test-sarvam-key')
+    monkeypatch.setattr(sarvam.httpx, 'post', unexpected_call)
+    response = client.post('/api/v1/voice/transcribe', data={'language': 'en-IN'},
+                           files={'audio': ('silence.wav', clip.getvalue(), 'audio/wav')})
+    assert response.status_code == 422
+    assert response.json()['error']['code'] == 'silent_recording'
 
 
 def test_disconnected_chat_rolls_back_turn_and_workspace_changes(client_db, monkeypatch):

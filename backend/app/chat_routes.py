@@ -1,4 +1,6 @@
+import wave
 from datetime import datetime
+from io import BytesIO
 from typing import Annotated, Literal
 
 from anyio import from_thread
@@ -230,6 +232,9 @@ def transcribe_upload(audio: UploadFile, language: str) -> Transcription:
     filename = audio.filename or 'recording.webm'
     content_type = audio.content_type or 'audio/webm'
     language_code = normalize_bcp47(language, allow_unknown=True)
+    if len(clip) <= MAX_AUDIO_BYTES and _is_silent_wav(clip):
+        raise DomainError(422, 'silent_recording',
+                          'The recording is silent. Check that your browser is using the correct microphone and try again.')
     result = speech_to_text(clip, filename=filename, content_type=content_type, language_code=language_code)
     if not result['transcript'] and language_code != 'unknown':
         result = speech_to_text(clip, filename=filename, content_type=content_type, language_code='unknown')
@@ -240,6 +245,19 @@ def transcribe_upload(audio: UploadFile, language: str) -> Transcription:
         transcript=result['transcript'], language=result['language_code'],
         confidence=result['language_probability'],
     )
+
+
+def _is_silent_wav(clip: bytes) -> bool:
+    if not clip.startswith(b'RIFF') or clip[8:12] != b'WAVE':
+        return False
+    try:
+        with wave.open(BytesIO(clip), 'rb') as wav:
+            if wav.getsampwidth() != 2:
+                return False
+            samples = wav.readframes(wav.getnframes())
+            return not any(samples)
+    except (EOFError, wave.Error):
+        return False
 
 
 @router.post('/voice/synthesize', response_model=Synthesis)
