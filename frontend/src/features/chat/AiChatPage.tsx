@@ -57,6 +57,8 @@ export function AiChatPage({ account }: { account: Account }) {
   const queryClient = useQueryClient()
   const { push } = useToast()
   const recorder = useMediaRecorder()
+  const recordingActive = recorder.status === 'recording' || recorder.status === 'paused'
+  const recorderBusy = recorder.status !== 'idle'
   const replyAudio = useReplyAudio()
   const isCustomer = account.role === 'customer'
   const assistantApi = isCustomer ? customerChatApi : chatApi
@@ -110,7 +112,7 @@ export function AiChatPage({ account }: { account: Account }) {
   const orbState: AiOrbState =
     sendError || voiceError || replyAudio.error || recorder.errorMessage
       ? 'error'
-      : recorder.recording || sending || transcribing || replyAudio.playback?.status === 'loading'
+      : recorderBusy || sending || transcribing || replyAudio.playback?.status === 'loading'
         ? 'processing'
         : replyAudio.playback?.status === 'playing'
           ? 'responding'
@@ -203,7 +205,7 @@ export function AiChatPage({ account }: { account: Account }) {
 
   async function submitMessage({ text, language, rawTranscript }: MessageDraft) {
     const trimmed = text.trim()
-    if (!trimmed || pendingReply.current || recorder.recording) return
+    if (!trimmed || pendingReply.current || recorderBusy) return
 
     const controller = new AbortController()
     pendingReply.current = { controller, draft: { text, language, rawTranscript } }
@@ -274,9 +276,9 @@ export function AiChatPage({ account }: { account: Account }) {
     void submitMessage({ text: inputText, language })
   }
 
-  const { audioBlob, recording } = recorder
+  const { audioBlob } = recorder
   useEffect(() => {
-    if (!audioBlob || recording) {
+    if (!audioBlob) {
       setTranscribing(false)
       return
     }
@@ -300,7 +302,7 @@ export function AiChatPage({ account }: { account: Account }) {
 
     void transcribe(audioBlob)
     return () => controller.abort()
-  }, [assistantApi, audioBlob, recording, language, transcriptionAttempt])
+  }, [assistantApi, audioBlob, language, transcriptionAttempt])
 
   function playAssistantTts(msg: ChatMessage) {
     void replyAudio.play(msg.id, async (signal) =>
@@ -397,8 +399,10 @@ export function AiChatPage({ account }: { account: Account }) {
               <p className="mt-1 text-xs text-[#898989]">
                 {orbState === 'error'
                   ? 'Attention required — review the error details below'
-                  : recorder.recording
-                    ? `Listening (${formatDuration(recorder.durationSeconds)})…`
+                  : recordingActive
+                    ? `${recorder.status === 'paused' ? 'Recording paused' : 'Listening'} (${formatDuration(recorder.durationSeconds)})`
+                    : recorder.status === 'finishing'
+                      ? 'Preparing the recording…'
                     : transcribing
                       ? 'Transcribing voice via backend Sarvam pipeline…'
                       : sending
@@ -706,15 +710,21 @@ export function AiChatPage({ account }: { account: Account }) {
               </div>
 
               <div className="flex items-center gap-2">
-                {recorder.recording ? (
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    icon={<Square className="h-3.5 w-3.5 fill-current" />}
-                    onClick={recorder.stop}
-                  >
-                    Stop recording ({formatDuration(recorder.durationSeconds)})
-                  </Button>
+                {recordingActive ? (
+                  <>
+                    {recorder.status === 'paused' ? (
+                      <Button variant="secondary" size="sm" icon={<Play className="h-3.5 w-3.5" />} onClick={recorder.resume}>
+                        Continue recording
+                      </Button>
+                    ) : (
+                      <Button variant="secondary" size="sm" icon={<Pause className="h-3.5 w-3.5" />} onClick={recorder.pause}>
+                        Pause recording
+                      </Button>
+                    )}
+                    <Button variant="danger" size="sm" icon={<Square className="h-3.5 w-3.5 fill-current" />} onClick={recorder.stop}>
+                      Stop recording ({formatDuration(recorder.durationSeconds)})
+                    </Button>
+                  </>
                 ) : (
                   <Button
                     variant="secondary"
@@ -725,9 +735,9 @@ export function AiChatPage({ account }: { account: Account }) {
                       discardVoiceDraft()
                       void recorder.start()
                     }}
-                    disabled={transcribing || sending}
+                    disabled={recorderBusy || transcribing || sending}
                   >
-                    Voice
+                    {recorder.status === 'starting' ? 'Opening microphone…' : 'Voice'}
                   </Button>
                 )}
 
@@ -739,7 +749,7 @@ export function AiChatPage({ account }: { account: Account }) {
                   </Button>
                 ) : (
                   <Button type="submit" variant="primary" size="sm"
-                    disabled={!inputText.trim() || recorder.recording}
+                    disabled={!inputText.trim() || recorderBusy}
                     icon={<Send className="h-3.5 w-3.5" />}>
                     Send
                   </Button>

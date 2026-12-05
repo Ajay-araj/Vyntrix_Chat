@@ -335,6 +335,37 @@ def test_thread_language_switch_reaches_agent_and_sarvam(client_db, monkeypatch)
     assert [message['language'] for message in saved['messages'][1::2]] == [row[0] for row in cases]
 
 
+def test_recording_transcription_retries_with_language_detection(client_db, monkeypatch):
+    client, _ = client_db
+    monkeypatch.setenv('SARVAM_API_KEY', 'test-sarvam-key')
+    calls = []
+
+    def transcribe(url, *, files, data, **kwargs):
+        calls.append(data['language_code'])
+        assert files['file'] == ('recording.wav', b'clip', 'audio/wav')
+        recovered = data['language_code'] == 'unknown' and len(calls) == 2
+        return httpx.Response(200, request=httpx.Request('POST', url), json={
+            'transcript': 'నాకు సిమెంట్ కావాలి' if recovered else '',
+            'language_code': 'te-IN' if recovered else None,
+        })
+
+    monkeypatch.setattr(sarvam.httpx, 'post', transcribe)
+    url = '/api/v1/voice/transcribe'
+    clip = {'audio': ('recording.wav', b'clip', 'audio/wav')}
+    recovered = client.post(url, files=clip, data={'language': 'en-IN'})
+    assert recovered.status_code == 200
+    assert recovered.json()['language'] == 'te-IN'
+    assert recovered.json()['transcript'] == 'నాకు సిమెంట్ కావాలి'
+    assert calls == ['en-IN', 'unknown']
+
+    for language, expected in [('hi-IN', ['hi-IN', 'unknown']), ('auto', ['unknown'])]:
+        offset = len(calls)
+        silent = client.post(url, files=clip, data={'language': language})
+        assert silent.status_code == 422
+        assert silent.json()['error']['code'] == 'no_speech_detected'
+        assert calls[offset:] == expected
+
+
 def test_disconnected_chat_rolls_back_turn_and_workspace_changes(client_db, monkeypatch):
     from fastapi import Request
     from app import chat_routes

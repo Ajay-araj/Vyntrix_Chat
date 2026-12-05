@@ -14,7 +14,7 @@ from app.services.common import DomainError, Shop
 from app.services.conversations import (
     append_turn, archive_conversation, create_conversation, get_conversation, list_conversations,
 )
-from app.services.sarvam import MAX_AUDIO_BYTES, speech_to_text, text_to_speech
+from app.services.sarvam import MAX_AUDIO_BYTES, normalize_bcp47, speech_to_text, text_to_speech
 
 
 router = APIRouter(tags=['Voice & Chat'])
@@ -226,12 +226,16 @@ def transcribe(
 
 
 def transcribe_upload(audio: UploadFile, language: str) -> Transcription:
-    result = speech_to_text(
-        audio.file.read(MAX_AUDIO_BYTES + 1), filename=audio.filename or 'recording.webm',
-        content_type=audio.content_type or 'audio/webm', language_code=language,
-    )
+    clip = audio.file.read(MAX_AUDIO_BYTES + 1)
+    filename = audio.filename or 'recording.webm'
+    content_type = audio.content_type or 'audio/webm'
+    language_code = normalize_bcp47(language, allow_unknown=True)
+    result = speech_to_text(clip, filename=filename, content_type=content_type, language_code=language_code)
+    if not result['transcript'] and language_code != 'unknown':
+        result = speech_to_text(clip, filename=filename, content_type=content_type, language_code='unknown')
     if not result['transcript']:
-        raise DomainError(422, 'no_speech_detected', 'No speech was detected. Record again and speak clearly.')
+        raise DomainError(422, 'no_speech_detected',
+                          'No speech was detected. Play the clip to check that your microphone captured your voice.')
     return Transcription(
         transcript=result['transcript'], language=result['language_code'],
         confidence=result['language_probability'],

@@ -1,200 +1,184 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { recordingWav } from '../lib/recordingWav'
 
 const MAX_RECORDING_MS = 29_000
 
-export type RecorderErrorKind =
-  | 'permission_denied'
-  | 'unsupported'
-  | 'no_audio'
-  | 'recording_failed'
-
-export interface RecorderState {
-  recording: boolean
+type RecorderState = {
+  status: 'idle' | 'starting' | 'recording' | 'paused' | 'finishing'
   durationSeconds: number
   audioBlob: Blob | null
   audioUrl: string | null
-  errorKind: RecorderErrorKind | null
   errorMessage: string | null
 }
 
-function pickSupportedMimeType(): string | undefined {
-  if (typeof MediaRecorder === 'undefined') return undefined
-  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
-  return candidates.find((type) => MediaRecorder.isTypeSupported(type))
+const IDLE: RecorderState = {
+  status: 'idle',
+  durationSeconds: 0,
+  audioBlob: null,
+  audioUrl: null,
+  errorMessage: null,
+}
+
+type Recording = {
+  recorder: MediaRecorder
+  stream: MediaStream
+  activeSince: number | null
+  activeMs: number
+}
+
+function activeDuration(recording: Recording) {
+  return recording.activeMs + (recording.activeSince === null ? 0 : performance.now() - recording.activeSince)
+}
+
+function freezeDuration(recording: Recording) {
+  recording.activeMs = activeDuration(recording)
+  recording.activeSince = null
 }
 
 export function useMediaRecorder() {
-  const [state, setState] = useState<RecorderState>({
-    recording: false,
-    durationSeconds: 0,
-    audioBlob: null,
-    audioUrl: null,
-    errorKind: null,
-    errorMessage: null,
-  })
+  const [state, setState] = useState(IDLE)
+  const captureRef = useRef<Recording | null>(null)
+  const permissionRef = useRef<symbol | null>(null)
+  const timerRef = useRef<number | undefined>(undefined)
+  const stopTimerRef = useRef<number | undefined>(undefined)
 
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const streamRef = useRef<MediaStream | null>(null)
-  const timerRef = useRef<number | null>(null)
-  const stopTimerRef = useRef<number | null>(null)
-  const requestRef = useRef<symbol | null>(null)
-
-  const cleanupMedia = useCallback(() => {
-    requestRef.current = null
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current)
-      timerRef.current = null
-    }
-    if (stopTimerRef.current !== null) {
-      window.clearTimeout(stopTimerRef.current)
-      stopTimerRef.current = null
-    }
-    const recorder = recorderRef.current
-    recorderRef.current = null
-    if (recorder && recorder.state !== 'inactive') recorder.stop()
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) track.stop()
-      streamRef.current = null
-    }
+  const clearTimers = useCallback(() => {
+    window.clearInterval(timerRef.current)
+    window.clearTimeout(stopTimerRef.current)
   }, [])
 
-  useEffect(() => cleanupMedia, [cleanupMedia])
+  const release = useCallback(() => {
+    clearTimers()
+    permissionRef.current = null
+    const capture = captureRef.current
+    captureRef.current = null
+    if (!capture) return
+    if (capture.recorder.state !== 'inactive') capture.recorder.stop()
+    capture.stream.getTracks().forEach((track) => track.stop())
+  }, [clearTimers])
+
+  useEffect(() => release, [release])
   const { audioUrl } = state
   useEffect(() => () => {
     if (audioUrl) URL.revokeObjectURL(audioUrl)
   }, [audioUrl])
 
-  const reset = useCallback(() => {
-    cleanupMedia()
-    setState({
-      recording: false,
-      durationSeconds: 0,
-      audioBlob: null,
-      audioUrl: null,
-      errorKind: null,
-      errorMessage: null,
-    })
-  }, [cleanupMedia])
+  function reset() {
+    release()
+    setState(IDLE)
+  }
 
-  const start = useCallback(async () => {
-    if (requestRef.current || recorderRef.current) return
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setState((prev) => ({
-        ...prev,
-        errorKind: 'unsupported',
-        errorMessage: 'Audio recording is not supported in this browser.',
-      }))
+  function stop() {
+    const capture = captureRef.current
+    if (!capture || capture.recorder.state === 'inactive') return
+    clearTimers()
+    freezeDuration(capture)
+    setState((previous) => ({ ...previous, status: 'finishing', durationSeconds: Math.floor(capture.activeMs / 1000) }))
+    capture.recorder.stop()
+  }
+
+  function startTimers(capture: Recording) {
+    timerRef.current = window.setInterval(() => {
+      const seconds = Math.floor(activeDuration(capture) / 1000)
+      setState((previous) => ({ ...previous, durationSeconds: seconds }))
+    }, 250)
+    stopTimerRef.current = window.setTimeout(stop, Math.max(0, MAX_RECORDING_MS - activeDuration(capture)))
+  }
+
+  function pause() {
+    const capture = captureRef.current
+    if (capture?.recorder.state !== 'recording') return
+    capture.recorder.pause()
+    freezeDuration(capture)
+    clearTimers()
+    setState((previous) => ({ ...previous, status: 'paused', durationSeconds: Math.floor(capture.activeMs / 1000) }))
+  }
+
+  function resume() {
+    const capture = captureRef.current
+    if (capture?.recorder.state !== 'paused') return
+    capture.recorder.resume()
+    capture.activeSince = performance.now()
+    setState((previous) => ({ ...previous, status: 'recording' }))
+    startTimers(capture)
+  }
+
+  async function start() {
+    if (permissionRef.current || captureRef.current) return
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setState({ ...IDLE, errorMessage: 'Microphone recording requires a supported browser and a secure connection.' })
       return
     }
 
-    const mimeType = pickSupportedMimeType()
-    if (!mimeType) {
-      setState((prev) => ({
-        ...prev,
-        errorKind: 'unsupported',
-        errorMessage: 'No supported audio recording format is available on this device.',
-      }))
-      return
-    }
-
-    const request = Symbol()
-    requestRef.current = request
-    setState((prev) => ({ ...prev, audioBlob: null, audioUrl: null, errorKind: null, errorMessage: null }))
+    const candidates = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus']
+    const mimeType = candidates.find((type) => MediaRecorder.isTypeSupported(type))
+    const permission = Symbol()
+    permissionRef.current = permission
+    setState({ ...IDLE, status: 'starting' })
+    let stream: MediaStream | undefined
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      if (requestRef.current !== request) {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } })
+      if (permissionRef.current !== permission) {
         stream.getTracks().forEach((track) => track.stop())
         return
       }
-      streamRef.current = stream
 
-      const recorder = new MediaRecorder(stream, { mimeType })
-      recorderRef.current = recorder
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+      const capture: Recording = { recorder, stream, activeSince: null, activeMs: 0 }
+      captureRef.current = capture
       const chunks: BlobPart[] = []
-      const startedAt = performance.now()
 
       recorder.ondataavailable = (event) => {
-        if (recorderRef.current === recorder && event.data.size > 0) chunks.push(event.data)
+        if (captureRef.current === capture && event.data.size > 0) chunks.push(event.data)
       }
-
       recorder.onerror = () => {
-        if (recorderRef.current !== recorder) return
-        cleanupMedia()
-        setState((prev) => ({
-          ...prev,
-          recording: false,
-          errorKind: 'recording_failed',
-          errorMessage: 'Recording failed unexpectedly. Please check your microphone and retry.',
-        }))
+        if (captureRef.current !== capture) return
+        release()
+        setState({ ...IDLE, errorMessage: 'Recording failed. Check your microphone and try again.' })
       }
-
-      recorder.onstop = () => {
-        if (recorderRef.current !== recorder) return
-        const blob = new Blob(chunks, { type: recorder.mimeType || mimeType })
-        const elapsed = Math.floor((performance.now() - startedAt) / 1000)
-        cleanupMedia()
-
-        if (blob.size < 256 || elapsed < 1) {
-          setState((prev) => ({
-            ...prev,
-            recording: false,
-            audioBlob: null,
-            errorKind: 'no_audio',
-            errorMessage: 'No audio was captured. Speak clearly for at least one second and try again.',
-          }))
+      recorder.onstop = async () => {
+        if (captureRef.current !== capture) return
+        clearTimers()
+        freezeDuration(capture)
+        capture.stream.getTracks().forEach((track) => track.stop())
+        const clip = new Blob(chunks, { type: recorder.mimeType || mimeType })
+        if (clip.size === 0 || capture.activeMs < 300) {
+          release()
+          setState({ ...IDLE, errorMessage: 'No audio was captured. Check your microphone and record again.' })
           return
         }
 
-        const url = URL.createObjectURL(blob)
+        setState((previous) => ({ ...previous, status: 'finishing' }))
+        // Keep the original format when the browser cannot decode its own recording.
+        const audio = await recordingWav(clip).catch(() => clip)
+        if (captureRef.current !== capture) return
+        release()
         setState({
-          recording: false,
-          durationSeconds: elapsed,
-          audioBlob: blob,
-          audioUrl: url,
-          errorKind: null,
-          errorMessage: null,
+          ...IDLE,
+          durationSeconds: Math.floor(capture.activeMs / 1000),
+          audioBlob: audio,
+          audioUrl: URL.createObjectURL(audio),
         })
       }
 
-      recorder.start(250)
-      requestRef.current = null
-      timerRef.current = window.setInterval(() => {
-        const elapsed = Math.floor((performance.now() - startedAt) / 1000)
-        setState((prev) => ({ ...prev, durationSeconds: elapsed }))
-      }, 1000)
-      stopTimerRef.current = window.setTimeout(() => {
-        if (recorder.state !== 'inactive') recorder.stop()
-      }, MAX_RECORDING_MS)
-
+      recorder.start()
+      permissionRef.current = null
+      capture.activeSince = performance.now()
+      startTimers(capture)
+      setState({ ...IDLE, status: 'recording' })
+    } catch (error) {
+      if (permissionRef.current !== permission) return
+      const denied = error instanceof DOMException && error.name === 'NotAllowedError'
+      if (!captureRef.current) stream?.getTracks().forEach((track) => track.stop())
+      release()
       setState({
-        recording: true,
-        durationSeconds: 0,
-        audioBlob: null,
-        audioUrl: null,
-        errorKind: null,
-        errorMessage: null,
-      })
-    } catch (err) {
-      if (requestRef.current !== request) return
-      cleanupMedia()
-      const domError = err as DOMException | undefined
-      const denied = domError?.name === 'NotAllowedError' || domError?.name === 'PermissionDeniedError'
-      setState((prev) => ({
-        ...prev,
-        recording: false,
-        errorKind: denied ? 'permission_denied' : 'recording_failed',
+        ...IDLE,
         errorMessage: denied
-          ? 'Microphone permission was denied. Enable microphone access in your browser settings to record voice enquiries.'
-          : 'Could not access microphone hardware. Ensure an input device is connected.',
-      }))
+          ? 'Microphone permission was denied. Allow microphone access in your browser, then try again.'
+          : 'Could not start recording. Check that your microphone is connected and selected in your browser.',
+      })
     }
-  }, [cleanupMedia])
+  }
 
-  const stop = useCallback(() => {
-    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-      recorderRef.current.stop()
-    }
-  }, [])
-
-  return { ...state, start, stop, reset }
+  return { ...state, start, pause, resume, stop, reset }
 }
