@@ -9,7 +9,6 @@ import {
   ClipboardList,
   Copy,
   Eraser,
-  Globe2,
   MessageSquarePlus,
   Mic,
   Pause,
@@ -31,24 +30,15 @@ import { ProductCard } from '../../components/domain/ProductCard'
 import { ShopCard } from '../../components/domain/ShopCard'
 import { Badge, StatusPill } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
-import { Select, Textarea } from '../../components/ui/Input'
+import { Textarea } from '../../components/ui/Input'
 import { ErrorNotice, LoadingState } from '../../components/ui/States'
 import { useMediaRecorder } from '../../hooks/useMediaRecorder'
 import { useToast } from '../../hooks/useToast'
 import { formatDateTime, formatDuration, formatPrice } from '../../lib/format'
+import { CHAT_LANGUAGES, ChatLanguageSelect } from './ChatLanguageSelect'
 import { useReplyAudio } from './useReplyAudio'
 
 const AiOrbCanvas = lazy(() => import('../../components/three/AiOrbCanvas'))
-
-const LANGUAGES = [
-  { code: 'en-IN', label: 'English' },
-  { code: 'kn-IN', label: 'Kannada (ಕನ್ನಡ)' },
-  { code: 'hi-IN', label: 'Hindi (हिन्दी)' },
-  { code: 'ta-IN', label: 'Tamil (தமிழ்)' },
-  { code: 'te-IN', label: 'Telugu (తెలుగు)' },
-  { code: 'mr-IN', label: 'Marathi (मराठी)' },
-  { code: 'ml-IN', label: 'Malayalam (മലയാളം)' },
-]
 
 type VoiceDraft = { text: string; original: string }
 type MessageDraft = { text: string; language: string; rawTranscript?: string }
@@ -69,7 +59,7 @@ export function AiChatPage({ account }: { account: Account }) {
   const languageKey = `vyntrix.chat-language.${account.id}`
   const [language, setLanguage] = useState(() => {
     const saved = window.localStorage.getItem(languageKey)
-    return LANGUAGES.find(({ code }) => code === saved)?.code ?? 'en-IN'
+    return CHAT_LANGUAGES.find(({ code }) => code === saved)?.code ?? 'en-IN'
   })
   const [sending, setSending] = useState(false)
   const pendingReply = useRef<{ controller: AbortController; draft: MessageDraft } | null>(null)
@@ -682,21 +672,7 @@ export function AiChatPage({ account }: { account: Account }) {
             />
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#202020] pt-2.5">
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#202020] bg-[#000000] px-2.5 py-1">
-                  <Globe2 className="h-3.5 w-3.5 text-[#F2F2ED]" />
-                  <Select
-                    aria-label="Select voice and chat language"
-                    value={language}
-                    onChange={(e) => changeLanguage(e.target.value)}
-                    className="border-0 bg-transparent p-0 text-xs focus:ring-0"
-                  >
-                    {LANGUAGES.map((lang) => (
-                      <option key={lang.code} value={lang.code} className="bg-[#000000]">
-                        {lang.label}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
+                <ChatLanguageSelect value={language} onChange={changeLanguage} />
 
                 <button
                   type="button"

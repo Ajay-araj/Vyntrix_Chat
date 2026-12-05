@@ -26,7 +26,9 @@ services:
       - key: VYNTRIX_COOKIE_SECURE
         value: "true"
       - key: VYNTRIX_DEMO_LOGIN
-        value: "false"
+        value: "true"
+      - key: VYNTRIX_SHOP_SLUG
+        value: suvarna-hardware
       - key: VYNTRIX_ALLOWED_ORIGINS
         sync: false
       - key: VYNTRIX_AI_MODE

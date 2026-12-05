@@ -19,6 +19,10 @@ def local_workspace() -> bool:
     return environment() in LOCAL_ENVIRONMENTS
 
 
+def demo_login_enabled() -> bool:
+    return os.getenv('VYNTRIX_DEMO_LOGIN', '').strip().lower() == 'true'
+
+
 def allowed_origins() -> list[str]:
     origins = [origin.strip().rstrip('/') for origin in os.getenv('VYNTRIX_ALLOWED_ORIGINS', '').split(',') if origin.strip()]
     if any(not origin.startswith(('https://', 'http://')) or '*' in origin for origin in origins):

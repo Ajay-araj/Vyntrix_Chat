@@ -3,7 +3,7 @@ import os
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import select
 
-from app.config import environment
+from app.config import demo_login_enabled, local_workspace
 from app.dependencies import CurrentSession, Database, OwnerShop
 from app.models import Business, User
 from app.schemas import (
@@ -18,8 +18,9 @@ from app.security import (
     record_login_failure,
     set_session_cookie,
 )
+from app.seed import demo_fixture, seed, seed_demo_knowledge
 from app.services.accounts import create_account, register_business, update_staff
-from app.services.common import DomainError, audit
+from app.services.common import DomainError, Shop, audit
 
 
 router = APIRouter(tags=['Authentication'])
@@ -32,11 +33,8 @@ def start_session(db, response, account):
     return account
 
 
-def demo_available(request):
-    host = request.client.host if request.client else ''
-    return (environment() in {'demo', 'development', 'test'}
-            and os.getenv('VYNTRIX_DEMO_LOGIN', '').strip().lower() == 'true'
-            and host in {'127.0.0.1', '::1', 'testclient'})
+def demo_available(_request=None):
+    return demo_login_enabled()
 
 
 @router.get('/auth/options')
@@ -73,13 +71,20 @@ def login(payload: LoginInput, request: Request, response: Response, db: Databas
 @router.post('/auth/demo', response_model=AccountView)
 def demo_login(request: Request, response: Response, db: Database):
     if not demo_available(request):
-        raise DomainError(404, 'demo_unavailable', 'A local demo workspace is unavailable.')
-    slug = os.getenv('VYNTRIX_SHOP_SLUG', '').strip()
-    account = db.scalar(select(User).join(Business).where(
+        raise DomainError(404, 'demo_unavailable', 'Demo workspace is unavailable.')
+    slug = os.getenv('VYNTRIX_SHOP_SLUG', '').strip() or demo_fixture('business')['slug']
+    query = select(User).join(Business).where(
         Business.slug == slug, Business.is_demo.is_(True), User.role == 'owner',
-        User.email.is_(None), User.active.is_(True)))
+        User.email.is_(None), User.active.is_(True))
+    account = db.scalar(query)
     if account is None:
-        raise DomainError(404, 'demo_unavailable', 'Load the fictional demo data to open this workspace.')
+        seed(db)
+        db.flush()
+        account = db.scalar(query)
+    if account is None:
+        raise DomainError(404, 'demo_unavailable', 'Demo workspace data could not be loaded.')
+    if not local_workspace():
+        seed_demo_knowledge(Shop(db, account))
     return start_session(db, response, account)
 
 

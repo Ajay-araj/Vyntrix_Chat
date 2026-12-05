@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import type { Account, Business } from '../../api/client'
 import { getInitials } from '../../lib/format'
+import { BackButton } from '../ui/BackButton'
 import { Badge } from '../ui/Badge'
 import { Brand } from '../ui/Brand'
 
@@ -278,6 +279,8 @@ export function AppShell({
               >
                 <Menu className="h-4 w-4" />
               </button>
+
+              <BackButton fallbackTo={account.role === 'customer' ? '/profile' : '/'} />
 
               <div className="min-w-0">
                 <div className="flex items-center gap-2">

@@ -35,7 +35,7 @@ def register(client, key, password, name='North Workshop'):
 def test_registration_login_and_revocable_session(client_db):
     _demo, sessions = client_db
     password = token_urlsafe(18) + ' '
-    with TestClient(app) as client:
+    with TestClient(app, base_url='https://testserver') as client:
         assert client.get(API + '/dashboard').status_code == 401
         account = register(client, 'owner-session', password)
         assert account['role'] == 'owner'
@@ -151,4 +151,31 @@ def test_tenant_isolation_staff_boundaries_and_persisted_customer_relationships(
         assert all(event['action'] != 'EXTRACTION_COMPLETED' for event in other.get(API + '/audit').json())
         with sessions() as db:
             assert len(db.scalars(select(User).where(User.business_id == north['business_id'])).all()) == 2
+
+
+def test_demo_login_auto_seeds_in_production_when_explicitly_enabled(client_db, monkeypatch):
+    from sqlalchemy import text
+
+    _client, sessions = client_db
+    monkeypatch.setenv('VYNTRIX_ENVIRONMENT', 'production')
+    monkeypatch.setenv('VYNTRIX_COOKIE_SECURE', 'false')
+    monkeypatch.delenv('GEMINI_API_KEY', raising=False)
+    monkeypatch.delenv('OLLAMA_EMBED_MODEL', raising=False)
+
+    # Clear existing seeded data to simulate a fresh deployed Render database.
+    with sessions.begin() as db:
+        db.execute(text('TRUNCATE TABLE businesses RESTART IDENTITY CASCADE'))
+
+    with TestClient(app, base_url='https://testserver') as client:
+        monkeypatch.setenv('VYNTRIX_DEMO_LOGIN', 'false')
+        assert client.get(API + '/auth/options').json()['demo_available'] is False
+        assert client.post(API + '/auth/demo').status_code == 404
+
+        monkeypatch.setenv('VYNTRIX_DEMO_LOGIN', 'true')
+        assert client.get(API + '/auth/options').json()['demo_available'] is True
+        res = client.post(API + '/auth/demo')
+        assert res.status_code == 200, res.text
+        assert res.json()['role'] == 'owner'
+        assert len(client.get(API + '/products').json()) == 35
+        assert len(client.get(API + '/knowledge/documents').json()) == 2
 

@@ -264,7 +264,7 @@ export function LandingPage({
                   </a>
                   {demoAvailable && (
                     <Button variant="outline" size="lg" onClick={launchDemo} loading={demoBusy}>
-                      Local Demo
+                      Try Demo
                     </Button>
                   )}
                 </div>

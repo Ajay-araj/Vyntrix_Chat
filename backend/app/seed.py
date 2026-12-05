@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from app.config import local_workspace
+from app.config import demo_login_enabled, local_workspace
 from app.db import ROOT, SessionLocal
 from app.models import Business, Enquiry, ProductAlias, User
 from app.schemas import EnquiryCreate, ProductCreate, QuoteEdit, ResolveItem
@@ -13,6 +13,52 @@ from app.services.inventory import save_product
 from app.services.matching import detect_language, normalize
 from app.services.pdf import prepare_pdf
 from app.services.quotations import approve_quote, edit_quote, make_quote, reject_quote
+from app.services.rag import has_active_documents, upload_document
+
+
+DEMO_KNOWLEDGE_DOCS = (
+    (
+        'Delivery & Bulk Pricing Policy',
+        'policy',
+        'delivery-and-bulk-policy.txt',
+        (
+            'Suvarna Hardware & Electricals Delivery & Bulk Pricing Policy.\n'
+            'Orders exceeding INR 5,000 qualify for complimentary local truck transport inside Shivamogga city limits within 24 hours.\n'
+            'Orders below INR 5,000 carry a flat local handling and transport fee of INR 250.\n'
+            'Trade contractors purchasing 50 bags or more of cement in a single invoice receive a 4% bulk volume concession (subject to owner approval).\n'
+        ),
+    ),
+    (
+        'Warranty & Storage Manual',
+        'manual',
+        'warranty-and-storage-manual.md',
+        (
+            '# Product Warranty & Cement Storage Guidelines\n\n'
+            '## Cement Storage Manual\n'
+            'OPC 53 Grade and PPC Cement 50 kg bags must be stacked on dry wooden pallets at least 15 cm off the warehouse floor and away from damp walls.\n\n'
+            '## Electrical & Plumbing Warranty\n'
+            'Ceiling fans and LED fixtures carry a 24-month manufacturer warranty with original invoice.\n'
+            'CPVC and PVC pipes carry a 5-year replacement warranty against manufacturing defects.\n'
+        ),
+    ),
+)
+
+
+def seed_demo_knowledge(shop: Shop) -> int:
+    if has_active_documents(shop):
+        return 0
+    created = 0
+    for title, category, filename, text in DEMO_KNOWLEDGE_DOCS:
+        upload_document(
+            shop,
+            raw_bytes=text.encode('utf-8'),
+            filename=filename,
+            mime_type='text/plain' if filename.endswith('.txt') else 'text/markdown',
+            title=title,
+            category=category,
+        )
+        created += 1
+    return created
 
 
 def demo_fixture(name):
@@ -20,8 +66,8 @@ def demo_fixture(name):
 
 
 def seed(db):
-    if not local_workspace():
-        raise RuntimeError('Fictional data may only be seeded in an explicitly configured local environment.')
+    if not local_workspace() and not demo_login_enabled():
+        raise RuntimeError('Fictional data may only be seeded in a local or demo-enabled environment.')
     profile = demo_fixture('business')
     owner_name = profile.pop('owner')
     for field in ('max_discount_percent', 'fuzzy_threshold'):

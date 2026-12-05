@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -7,6 +8,7 @@ import { motion } from 'framer-motion'
 import { ArrowRight, CheckCircle2, KeyRound, LockKeyhole, Store, UserPlus } from 'lucide-react'
 import { authApi } from '../../api/auth.api'
 import type { Account } from '../../api/client'
+import { BackButton } from '../../components/ui/BackButton'
 import { Brand } from '../../components/ui/Brand'
 import { Button } from '../../components/ui/Button'
 import { Field, Input } from '../../components/ui/Input'
@@ -41,7 +43,10 @@ function AuthShell({
       />
 
       <header className="relative z-10 mx-auto flex max-w-6xl items-center justify-between px-5 py-6">
-        <Brand />
+        <div className="flex items-center gap-3">
+          <BackButton fallbackTo="/" />
+          <Brand />
+        </div>
         <div className="flex items-center gap-2.5">{altAction}</div>
       </header>
 
@@ -74,6 +79,12 @@ const loginSchema = z.object({
 
 export function LoginPage({ onSuccess }: { onSuccess: (account: Account) => void }) {
   const [serverError, setServerError] = useState<unknown>()
+  const [demoBusy, setDemoBusy] = useState(false)
+  const optionsQuery = useQuery({
+    queryKey: ['auth-options'],
+    queryFn: ({ signal }) => authApi.options(signal),
+    retry: false,
+  })
   const {
     register,
     handleSubmit,
@@ -89,6 +100,19 @@ export function LoginPage({ onSuccess }: { onSuccess: (account: Account) => void
       setServerError(err)
     }
   })
+
+  async function handleDemoLogin() {
+    setDemoBusy(true)
+    setServerError(undefined)
+    try {
+      const account = await authApi.loginDemo()
+      onSuccess(account)
+    } catch (err) {
+      setServerError(err)
+    } finally {
+      setDemoBusy(false)
+    }
+  }
 
   return (
     <AuthShell
@@ -125,6 +149,19 @@ export function LoginPage({ onSuccess }: { onSuccess: (account: Account) => void
         <Button type="submit" variant="primary" size="lg" loading={isSubmitting} className="mt-1 w-full">
           Sign in <ArrowRight className="h-4 w-4" />
         </Button>
+
+        {optionsQuery.data?.demo_available && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            loading={demoBusy}
+            onClick={() => void handleDemoLogin()}
+            className="w-full"
+          >
+            Try Demo Workspace
+          </Button>
+        )}
       </form>
     </AuthShell>
   )
